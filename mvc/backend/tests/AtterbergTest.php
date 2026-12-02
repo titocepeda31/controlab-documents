@@ -15,6 +15,7 @@ function attInput(bool $ll): array {
     }
     return ['campos'=>$fields,'tablas'=>['lecturas'=>$rows]];
 }
+(static function(): void {
 $l=attInput(true);$r=TechnicalForm::calculate(TechnicalForm::LL,$l);
 attCheck(abs($r['resultados']['ll']-40)<=.1&&count($r['determinaciones'])===5,'LL a 25 golpes');
 $p=attInput(false);$r=TechnicalForm::calculate(TechnicalForm::LP,$p);
@@ -32,3 +33,4 @@ $bad=$p;$bad['campos']['ll_estado']='no_informado';$bad['campos']['ll_declarado'
 attCheck(TechnicalForm::calculate(TechnicalForm::LP,$bad)['resultados']['ip']===null,'LL no informado, IP pendiente');
 $bad=$l;$bad['campos']['ajuste']='interpolacion_local';$bad['campos']['motivo_ajuste']='Curva no lineal ficticia';attCheck(TechnicalForm::calculate(TechnicalForm::LL,$bad)['resultados']['ll']===40.0,'ajuste local');
 echo "OK Atterberg: LL, LP, IP, NP, repetición y validaciones\n";
+})();
