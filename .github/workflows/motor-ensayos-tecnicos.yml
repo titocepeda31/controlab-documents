@@ -1,7 +1,7 @@
 name: Motor de ensayos técnicos
 on:
   push:
-    branches: [feature/motor-ensayos-tecnicos]
+    branches: [feature/motor-ensayos-tecnicos, feature/granulometria]
   pull_request:
     paths:
       - 'mvc/backend/**'
@@ -21,6 +21,7 @@ jobs:
           php -l mvc/backend/src/Core/TechnicalForm.php
           php -l mvc/backend/src/Controllers/TechnicalFormController.php
           php mvc/backend/tests/TechnicalFormTest.php
+          php mvc/backend/tests/GranulometriaTest.php
           php mvc/backend/tests/LaboratorioTest.php
           node --check mvc/frontend/ensayos-tecnicos.js
 

@@ -39,4 +39,10 @@ verify($payload['version_payload']===2&&(float)$payload['resultados']['humedad_1
 verify((int)$p->query('SELECT COUNT(*) FROM lab_ejecuciones')->fetchColumn()===1,'sin duplicado');
 try{$model->save(999,'2026-12-02','10000000-0000-4000-8000-000000000002',1,TechnicalForm::ID,$input);throw new LogicException('Muestra inexistente aceptada');}catch(InvalidArgumentException){}
 verify((int)$p->query('SELECT COUNT(*) FROM lab_form_envios')->fetchColumn()===1,'rollback de envío inválido');
+require_once __DIR__.'/GranulometriaTest.php';
+$g=$model->save(1,'2026-12-02','10000000-0000-4000-8000-000000000003',1,TechnicalForm::GRAN,granInput());
+$q=$p->prepare('SELECT e.ensayo_codigo,r.datos FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id WHERE r.id=?');$q->execute([$g['id']]);$row=$q->fetch();
+verify($row['ensayo_codigo']==='S01','código S01');
+$gData=json_decode($db->reportCrypto()->decryptBytes($g['id'],$row['datos'],'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
+verify(abs($gData['resultados']['pasa_008']-12)<1e-9&&count($gData['curva'])===7,'granulometría persistida');
 echo "OK MariaDB: persistencia cifrada, recarga, idempotencia, conflicto y rollback\n";
