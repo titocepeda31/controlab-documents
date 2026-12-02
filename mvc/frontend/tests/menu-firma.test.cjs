@@ -8,7 +8,9 @@ for(const id of ['menuToggle','topActions','profileFirmaBtn','profileFirmaScreen
  assert.ok(html.includes('id="'+id+'"'),'Falta control '+id);
 }
 assert.ok(html.includes('aria-expanded="false"'),'Menu debe ser accesible');
-assert.ok(html.includes('top-actions:not(.open)'),'Menu movil debe poder ocultarse');
+const css=fs.readFileSync('mvc/frontend/assets/css/legacy/formulario.css','utf8');
+assert.ok(html.includes('./assets/css/legacy/formulario.css'),'El formulario debe cargar sus estilos');
+assert.match(css,/\.top-actions:not\(\.open\)\s*\{\s*display:\s*none\s*\}/,'Menu movil debe poder ocultarse');
 assert.ok(html.includes('async function loadProfileFirma'),'Debe existir descarga de firma visual');
 assert.ok(html.includes("storagePut('history',{key:cacheKey"),'Firma local debe ir a IndexedDB cifrado');
 assert.ok(html.includes('renderPrintFirmaLaboratorista'),'La firma debe mostrarse automaticamente en la impresion');
