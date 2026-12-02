@@ -7,7 +7,9 @@ use InvalidArgumentException;
 /** Registro de formularios inmutables. No constituye validación normativa. */
 final class TechnicalForm {
     public const ID = 'S02-piloto-v1';
+    public const GRAN = 'S01-mc2022-piloto-v1';
     public static function definition(string $id): array {
+        if ($id === self::GRAN) return self::granDefinition();
         if ($id !== self::ID) throw new InvalidArgumentException('Definición desconocida');
         $mass = static fn(string $key,string $label): array => [
             'key'=>$key,'label'=>$label,'type'=>'decimal','unit'=>'g','required'=>true,
@@ -30,7 +32,70 @@ final class TechnicalForm {
             ]]
         ];
     }
-    public static function catalog(): array { return [self::definition(self::ID)]; }
+    public static function catalog(): array { return [self::definition(self::ID),self::definition(self::GRAN)]; }
+
+    private static function granDefinition(): array {
+        $n=static fn($key,$label,$unit='g',$required=true)=>['key'=>$key,'label'=>$label,'type'=>'decimal','unit'=>$unit,'required'=>$required,'min'=>0,'max'=>1000000];
+        $txt=static fn($key,$label,$required=true)=>['key'=>$key,'label'=>$label,'type'=>'text','required'=>$required,'max_length'=>500];
+        $table=static fn($key,$label,$series)=>['key'=>$key,'label'=>$label,'min_rows'=>count($series),'max_rows'=>count($series),
+            'fixed_rows'=>array_map(static fn($s)=>['tamiz_mm'=>$s],$series),
+            'campos'=>[$n('tamiz_mm','Abertura','mm'),$n('retenido_g','Masa retenida')]];
+        return ['id'=>self::GRAN,'ensayo_codigo'=>'S01','nombre'=>'Granulometría de suelos — piloto',
+            'version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,
+            'referencia_consultada'=>'MC-V8 8.102.1, junio 2022 (copia no oficial; contraste con edición vigente pendiente)',
+            'estado'=>'piloto_no_validado','sujeto'=>'muestra',
+            'campos'=>[
+                ['key'=>'corte_mm','label'=>'Tamaño máximo especificado (corte en mm)','type'=>'select','options'=>['10','20','25','50','80'],'required'=>true],
+                $n('tamano_sobretamano_mm','Tamaño máximo observado de sobretamaño','mm',false),
+                $n('a','A — masa total seca'),$n('b','B — sobretamaño'),$n('z','Z — masa a tamizar'),
+                $n('c','C — fracción bajo 5 mm'),$n('d','D — fracción sobre 5 mm'),
+                $n('d_lavado',"D' — grueso lavado y seco"),
+                $n('c_cuarteo',"C' — porción fina cuarteada"),
+                $n('c_lavado',"C'' — porción fina lavada y seca"),
+                $n('fondo_grueso','Residuo del tamizado grueso'),$n('fondo_fino','Residuo del tamizado fino'),
+                $txt('balanza','Identificación de balanza'),$txt('horno','Identificación de horno'),
+                $txt('tamices','Identificación de juego de tamices'),$n('temperatura','Temperatura de secado registrada','°C'),
+                $txt('ejecutor','Identificación del ejecutor'),$txt('observaciones','Observaciones',false)
+            ],
+            'tablas'=>[$table('gruesos','Fracción gruesa (5 mm y mayores)',['80','63','50','40','25','20','10','5']),
+                $table('finos','Fracción fina (bajo 5 mm)',['2','0.5','0.08'])]
+        ];
+    }
+
+    private static function granResults(array $data): array {
+        $m=$data['campos'];$a=$m['a'];$b=$m['b'];$z=$m['z'];$c=$m['c'];$d=$m['d'];$dl=$m['d_lavado'];$cp=$m['c_cuarteo'];$cl=$m['c_lavado'];
+        $cut=(float)$m['corte_mm'];
+        if($a<=0||$z<=0||$c<=0||$d<=0||$dl<=0||$cl<=0||$cp<500||$cp>1000||$cp>$c||$cl>$cp||$dl>$d||$b>=$a)
+            throw new InvalidArgumentException('Masas incompatibles con el alcance piloto: ambas fracciones presentes y cuarteo entre 500 y 1.000 g');
+        // Igualdad conservadora a resolución de 1 g. No se presenta como tolerancia normativa.
+        if(abs($a-$b-$z)>0.000001||abs($z-$c-$d)>0.000001)
+            throw new InvalidArgumentException('El piloto exige cierre exacto A=B+Z y Z=C+D; revisar mediciones');
+        if(($b>0&&($m['tamano_sobretamano_mm']===null||$m['tamano_sobretamano_mm']<=$cut))||($b===0.0&&$m['tamano_sobretamano_mm']!==null))
+            throw new InvalidArgumentException('Revisa identificación del sobretamaño');
+        $minimum=[10=>2000,20=>5000,25=>10000,50=>15000,80=>20000];
+        // Se usa el corte como límite conservador de masa para este piloto; no sustituye revisión de tamaño real.
+        if($a<$minimum[(int)$cut])throw new InvalidArgumentException('Masa total inferior al mínimo de referencia para el corte seleccionado');
+        $coarse=$data['tablas']['gruesos'];$fine=$data['tablas']['finos'];
+        $sumG=array_sum(array_column($coarse,'retenido_g'))+$m['fondo_grueso'];
+        $sumF=array_sum(array_column($fine,'retenido_g'))+$m['fondo_fino'];
+        $lossG=100*($dl-$sumG)/$dl;$lossF=100*($cl-$sumF)/$cl;
+        $warnings=[];
+        if(abs($lossG)>0.5+1e-9||abs($lossF)>3+1e-9)$warnings[]='Diferencia de masa fuera de límites de la referencia consultada. Repetir ensayo.';
+        // No clamping ni normalización artificial de masas.
+        $curve=[];$pass=100.0;$den=$c+$d;
+        foreach(array_merge($coarse,$fine) as $i=>$row){
+            $s=$row['tamiz_mm'];$mi=$row['retenido_g'];
+            if($s>=$cut&&$mi>0)throw new InvalidArgumentException('Material retenido incompatible con el corte especificado');
+            $r=($i<count($coarse)?$mi:($c/$cp)*$mi)*100/$den;
+            $pass-=$r;
+            if($pass < -1e-9 || $pass > 100+1e-9)throw new InvalidArgumentException('Balance granulométrico inválido');
+            if(abs($pass)<1e-9)$pass=0.0;
+            if($s<=$cut)$curve[]=['tamiz_mm'=>$s,'retenido_g'=>$mi,'retenido_pct'=>$r,'pasa_pct'=>$pass,'pasa_redondeado'=>round($pass,0,PHP_ROUND_HALF_UP)];
+        }
+        $results=['sobretamano_pct'=>100*$b/$a,'diferencia_gruesa_pct'=>$lossG,'diferencia_fina_pct'=>$lossF];
+        foreach($curve as $row)if(in_array($row['tamiz_mm'],[5.0,0.08],true))$results[$row['tamiz_mm']===5.0?'pasa_5':'pasa_008']=$row['pasa_pct'];
+        return ['resultados'=>$results,'curva'=>$curve,'avisos'=>$warnings,'requiere_repeticion'=>count($warnings)>0];
+    }
 
     private static function fields(array $definition,array $values): array {
         $known=array_column($definition,'key');
@@ -72,9 +137,18 @@ final class TechnicalForm {
                 throw new InvalidArgumentException('Cantidad de lecturas inválida');
             foreach($rows as $i=>$row) {
                 if(!is_array($row)) throw new InvalidArgumentException('Lectura inválida');
-                try {$data['tablas'][$t['key']][]=self::fields($t['campos'],$row);}
+                try {
+                    $normalized=self::fields($t['campos'],$row);
+                    if(isset($t['fixed_rows']) && (float)$t['fixed_rows'][$i]['tamiz_mm']!==$normalized['tamiz_mm'])throw new InvalidArgumentException('Tamiz no corresponde a la serie fija');
+                    $data['tablas'][$t['key']][]=$normalized;
+                }
                 catch(InvalidArgumentException $e){throw new InvalidArgumentException('Lectura '.($i+1).': '.$e->getMessage());}
             }
+        }
+        if($id===self::GRAN){
+            $derived=self::granResults($data);
+            return ['version_payload'=>2,'definicion_id'=>$id,'version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,
+                'referencia_consultada'=>$d['referencia_consultada'],'mediciones'=>$data,'alcance'=>'piloto_no_validado']+$derived;
         }
         $results=[];
         foreach($data['tablas']['lecturas'] as $i=>$r) {

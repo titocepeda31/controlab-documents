@@ -20,20 +20,37 @@ function table(t){
  section.append(el('h2','h3',t.label));const rows=el('div','technical-rows');section.append(rows);
  const add=el('button','btn btn-outline-secondary btn-sm','Agregar lectura');add.type='button';
  function controls(){add.disabled=rows.children.length>=t.max_rows;for(const b of rows.querySelectorAll('.remove-row'))b.disabled=rows.children.length<=t.min_rows;}
- function append(){if(rows.children.length>=t.max_rows)return;const row=el('div','border-bottom py-2');row.dataset.row='1';
-  const grid=el('div','row g-2');for(const f of t.campos){const c=el('div','col-md');c.append(field(f));grid.append(c);}
+ function append(){if(rows.children.length>=t.max_rows)return;const preset=t.fixed_rows?.[rows.children.length];const row=el('div','border-bottom py-2');row.dataset.row='1';
+  const grid=el('div','row g-2');for(const f of t.campos){const c=el('div','col-md');const w=field(f);if(preset&&Object.hasOwn(preset,f.key)){const i=w.querySelector('[data-field]');i.value=preset[f.key];i.readOnly=true;}c.append(w);grid.append(c);}
   const del=el('button','btn btn-sm btn-link text-danger remove-row','Quitar lectura');del.type='button';del.onclick=()=>{if(rows.children.length>t.min_rows){row.remove();controls();invalidate();}};
-  row.append(grid,del);rows.append(row);controls();invalidate();}
- add.onclick=append;section.append(add);for(let i=0;i<t.min_rows;i++)append();return section;
+  row.append(grid);if(!t.fixed_rows)row.append(del);rows.append(row);controls();invalidate();}
+ add.onclick=append;if(!t.fixed_rows)section.append(add);for(let i=0;i<t.min_rows;i++)append();return section;
 }
 function invalidate(){if(saved)return;$('output').replaceChildren();}
 function render(){active=defs.find(d=>d.id===$('definition').value);$('fields').replaceChildren();$('tables').replaceChildren();
- if(!active)return;for(const f of active.campos)$('fields').append(field(f));for(const t of active.tablas)$('tables').append(table(t));invalidate();}
+ if(!active)return;if(active.referencia_consultada)$('fields').append(el('p','alert alert-warning',active.referencia_consultada+' — Solo muestras mixtas y corte de 10, 20, 25, 50 u 80 mm.'));for(const f of active.campos)$('fields').append(field(f));for(const t of active.tablas)$('tables').append(table(t));invalidate();}
 function read(root){return Object.fromEntries([...root.querySelectorAll('[data-field]')].map(i=>[i.dataset.field,i.value.trim()]));}
 function input(){return {definicion_id:active.id,entrada:{campos:read($('fields')),tablas:Object.fromEntries([...$('tables').querySelectorAll('[data-table]')].map(t=>[t.dataset.table,[...t.querySelectorAll('[data-row]')].map(read)]))}};}
 function show(v){$('output').replaceChildren(el('h2','h3','Resultados preliminares'));
  for(const [k,n] of Object.entries(v.resultados))$('output').append(el('p','mb-1',k.replace('_',' ')+' : '+Number(n).toLocaleString('es-CL',{maximumFractionDigits:6})+' %'));
+ if(v.curva)renderCurve(v.curva);
+ for(const w of v.avisos||[])$('output').append(el('p','alert alert-warning',w));
  $('output').append(el('p','text-secondary small','No constituye un resultado normativo aprobado.'));}
+function renderCurve(points){
+ const wrap=el('div','table-responsive');const t=el('table','table table-sm');
+ const head=el('thead');const hr=el('tr');for(const x of ['Tamiz (mm)','Masa (g)','Retenido (%)','Pasa (%)','Pasa redondeado (%)'])hr.append(el('th','',x));head.append(hr);t.append(head);
+ const b=el('tbody');const fmt=x=>Number(x).toLocaleString('es-CL',{maximumFractionDigits:4});
+ for(const p of points){const row=el('tr');for(const n of [p.tamiz_mm,p.retenido_g,p.retenido_pct,p.pasa_pct,p.pasa_redondeado])row.append(el('td','',fmt(n)));b.append(row);}t.append(b);wrap.append(t);$('output').append(wrap);
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 640 320');svg.setAttribute('width','100%');svg.setAttribute('role','img');svg.setAttribute('aria-label','Curva granulométrica; datos disponibles en tabla');
+ const mk=(tag,attrs,txt)=>{const node=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))node.setAttribute(k,String(v));if(txt!==undefined)node.textContent=txt;svg.append(node);};
+ const x=v=>55+550*Math.log(v/.08)/Math.log(80/.08),y=v=>270-v*2.4;
+ for(let p=0;p<=100;p+=20){mk('line',{x1:55,x2:605,y1:y(p),y2:y(p),stroke:'#aaa','stroke-opacity':'.4'});mk('text',{x:48,y:y(p)+4,'text-anchor':'end','font-size':11,fill:'currentColor'},p+'%');}
+ for(const v of [.08,.5,2,5,10,20,50,80]){mk('line',{x1:x(v),x2:x(v),y1:30,y2:270,stroke:'#aaa','stroke-opacity':'.4'});mk('text',{x:x(v),y:288,'text-anchor':'middle','font-size':10,fill:'currentColor'},fmt(v));}
+ mk('polyline',{points:points.map(p=>x(p.tamiz_mm)+','+y(p.pasa_redondeado)).join(' '),fill:'none',stroke:'#167e72','stroke-width':2.5});
+ for(const p of points)mk('circle',{cx:x(p.tamiz_mm),cy:y(p.pasa_redondeado),r:3,fill:'#167e72'});
+ mk('text',{x:330,y:310,'text-anchor':'middle','font-size':12,fill:'currentColor'},'Abertura (mm), escala logarítmica');
+ $('output').append(svg);
+}
 function lock(on){busy=on;$('calculate').disabled=on||saved;$('save').disabled=on||saved;$('reset').disabled=on;}
 function frozen(on){for(const i of $('capture').querySelectorAll('input,select,button'))if(!['reset','save','calculate'].includes(i.id))i.disabled=on;}
 $('capture').addEventListener('input',invalidate);
