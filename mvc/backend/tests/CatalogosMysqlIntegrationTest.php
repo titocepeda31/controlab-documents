@@ -33,6 +33,7 @@ $pdo->exec("CREATE TABLE IF NOT EXISTS empresas (
  contacto VARCHAR(160) DEFAULT NULL,
  email VARCHAR(180) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+$pdo->exec(file_get_contents(__DIR__.'/../../database/ampliar_empresas_contactos.sql'));
 $sql=file_get_contents(__DIR__.'/../../database/crear_obras_y_personal_terreno.sql');
 preg_match_all('/CREATE TABLE IF NOT EXISTS\s+\w+\s*\(.*?\) ENGINE=InnoDB[^;]*;/s',$sql,$match);
 checkCatalog(count($match[0])===4,'La migración debe crear cuatro tablas');

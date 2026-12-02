@@ -30,6 +30,7 @@ for path in \
   mvc/backend/bootstrap.php \
   mvc/backend/routes/api.php \
   mvc/backend/src/Core/TechnicalForm.php \
+  mvc/backend/src/Models/TechnicalFormRecord.php \
   mvc/backend/src/Controllers/TechnicalFormController.php \
   mvc/frontend/ensayos-tecnicos.html \
   mvc/frontend/ensayos-tecnicos.js \
@@ -127,7 +128,7 @@ chmod 0700 "$BASE/controlab-mvc-backups" "$BACKUP" "$BACKUP/private" "$BACKUP/pu
 # Solo archivos gestionados: no se toca config.php ni app.php.
 BACKEND_FILES=(
   bootstrap.php routes/api.php
-  src/Core/TechnicalForm.php src/Controllers/TechnicalFormController.php
+  src/Core/TechnicalForm.php src/Controllers/TechnicalFormController.php src/Models/TechnicalFormRecord.php
   src/Core/Database.php src/Core/Http.php src/Core/ReportCrypto.php src/Core/Paginator.php
   src/Models/Laboratorio.php src/Models/Empresa.php src/Models/Informe.php src/Models/LaboratoristaFirma.php src/Models/Revision.php src/Models/Usuario.php src/Models/OrdenTrabajo.php src/Models/CatalogoOperativo.php src/Models/MapaObras.php
   src/Controllers/LaboratorioController.php src/Controllers/AuthController.php src/Controllers/EmpresaController.php src/Controllers/InformeController.php src/Controllers/UsuariosController.php src/Controllers/OrdenTrabajoController.php src/Controllers/CatalogoOperativoController.php src/Controllers/LaboratoristaFirmaController.php src/Controllers/RevisionController.php src/Controllers/CorreoController.php

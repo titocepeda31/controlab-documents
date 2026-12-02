@@ -1,0 +1,42 @@
+<?php
+declare(strict_types=1);
+require_once __DIR__.'/../src/Core/Database.php';
+require_once __DIR__.'/../src/Core/ReportCrypto.php';
+require_once __DIR__.'/../src/Core/TechnicalForm.php';
+require_once __DIR__.'/../src/Models/TechnicalFormRecord.php';
+use Demo\Core\Database;
+use Demo\Core\TechnicalForm;
+use Demo\Models\TechnicalFormRecord;
+
+function verify(bool $ok,string $label): void {if(!$ok)throw new RuntimeException($label);}
+$name=getenv('TEST_DB_NAME');
+if($name!=='controlab_technical_test')throw new RuntimeException('Solo base aislada controlab_technical_test');
+$db=new Database(['db_host'=>getenv('TEST_DB_HOST'),'db_name'=>$name,'db_user'=>getenv('TEST_DB_USER'),'db_pass'=>getenv('TEST_DB_PASS'),'data_encryption_key'=>base64_encode(random_bytes(32))]);
+$p=$db->connection();
+// Solo dependencias mínimas del núcleo; ejecutar las migraciones originales en una BD efímera.
+$p->exec("CREATE TABLE obras(id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB");
+$p->exec("CREATE TABLE ot_ordenes(id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB");
+$p->exec("CREATE TABLE catalogo_servicios(id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB");
+$p->exec(file_get_contents(__DIR__.'/../../database/vincular_servicios_ensayos.sql'));
+$p->exec(file_get_contents(__DIR__.'/../../database/crear_nucleo_laboratorio.sql'));
+$p->exec(file_get_contents(__DIR__.'/../../database/crear_envios_formularios_tecnicos.sql'));
+$p->exec("INSERT INTO obras VALUES(1)");
+$p->exec("INSERT INTO lab_materiales(id,obra_id,nombre,creado_por) VALUES(1,1,'Material ficticio',1)");
+$p->exec("INSERT INTO lab_muestras(id,material_id,codigo,fecha,creado_por) VALUES(1,1,'M-CI','2026-12-02',1)");
+$model=new TechnicalFormRecord($db);
+$uuid='10000000-0000-4000-8000-000000000001';
+$input=['campos'=>['observaciones'=>'CI'],'tablas'=>['lecturas'=>[['masa_humeda'=>120,'masa_seca'=>110,'tara'=>10]]]];
+$first=$model->save(1,'2026-12-02',$uuid,1,TechnicalForm::ID,$input);
+verify($first['repetido']===false,'primera escritura');
+$again=$model->save(1,'2026-12-02',$uuid,1,TechnicalForm::ID,$input);
+verify($again['repetido']===true&&$again['id']===$first['id'],'reintento idempotente');
+try{$model->save(1,'2026-12-01',$uuid,1,TechnicalForm::ID,$input);throw new LogicException('Conflicto no detectado');}catch(RuntimeException $e){verify($e->getCode()===409,'conflicto de UUID');}
+$row=$p->query('SELECT * FROM lab_resultados')->fetch();
+verify($row['estado']==='borrador'&&(int)$row['version']===1,'estado inicial');
+verify(str_starts_with($row['datos'],'enc:v1:'),'cifrado');
+$payload=json_decode($db->reportCrypto()->decryptBytes((int)$row['id'],$row['datos'],'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
+verify($payload['version_payload']===2&&(float)$payload['resultados']['humedad_1']===10.0,'recarga y cálculo');
+verify((int)$p->query('SELECT COUNT(*) FROM lab_ejecuciones')->fetchColumn()===1,'sin duplicado');
+try{$model->save(999,'2026-12-02','10000000-0000-4000-8000-000000000002',1,TechnicalForm::ID,$input);throw new LogicException('Muestra inexistente aceptada');}catch(InvalidArgumentException){}
+verify((int)$p->query('SELECT COUNT(*) FROM lab_form_envios')->fetchColumn()===1,'rollback de envío inválido');
+echo "OK MariaDB: persistencia cifrada, recarga, idempotencia, conflicto y rollback\n";
