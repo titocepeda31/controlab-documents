@@ -29,6 +29,10 @@ PUBLIC="$BASE/public_html/demo"
 for path in \
   mvc/backend/bootstrap.php \
   mvc/backend/routes/api.php \
+  mvc/backend/src/Core/TechnicalForm.php \
+  mvc/backend/src/Controllers/TechnicalFormController.php \
+  mvc/frontend/ensayos-tecnicos.html \
+  mvc/frontend/ensayos-tecnicos.js \
   mvc/backend/src/Core/Database.php \
   mvc/backend/src/Core/ReportCrypto.php \
   mvc/backend/src/Core/Http.php \
@@ -123,12 +127,13 @@ chmod 0700 "$BASE/controlab-mvc-backups" "$BACKUP" "$BACKUP/private" "$BACKUP/pu
 # Solo archivos gestionados: no se toca config.php ni app.php.
 BACKEND_FILES=(
   bootstrap.php routes/api.php
+  src/Core/TechnicalForm.php src/Controllers/TechnicalFormController.php
   src/Core/Database.php src/Core/Http.php src/Core/ReportCrypto.php src/Core/Paginator.php
   src/Models/Laboratorio.php src/Models/Empresa.php src/Models/Informe.php src/Models/LaboratoristaFirma.php src/Models/Revision.php src/Models/Usuario.php src/Models/OrdenTrabajo.php src/Models/CatalogoOperativo.php src/Models/MapaObras.php
   src/Controllers/LaboratorioController.php src/Controllers/AuthController.php src/Controllers/EmpresaController.php src/Controllers/InformeController.php src/Controllers/UsuariosController.php src/Controllers/OrdenTrabajoController.php src/Controllers/CatalogoOperativoController.php src/Controllers/LaboratoristaFirmaController.php src/Controllers/RevisionController.php src/Controllers/CorreoController.php
   src/Middleware/Security.php
 )
-FRONTEND_FILES=(index.php .htaccess formulario.html estudios.html estudios.js laboratorio.html laboratorio.js informes.html informes-demo.js usuarios.html planificador.html catalogos.html empresas.html obras.html servicios.html cotizaciones.html personal.html modulos.html dashboard.html tabler-preview.html tabler-shell.js pagination.js sw.js manifest.json icon.svg)
+FRONTEND_FILES=(ensayos-tecnicos.html ensayos-tecnicos.js index.php .htaccess formulario.html estudios.html estudios.js laboratorio.html laboratorio.js informes.html informes-demo.js usuarios.html planificador.html catalogos.html empresas.html obras.html servicios.html cotizaciones.html personal.html modulos.html dashboard.html tabler-preview.html tabler-shell.js pagination.js sw.js manifest.json icon.svg)
 while IFS= read -r -d '' file; do
   FRONTEND_FILES+=("${file#"$REPO/mvc/frontend/"}")
 done < <(find "$REPO/mvc/frontend/assets" -type f -name '*.css' -print0)
