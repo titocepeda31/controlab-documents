@@ -30,6 +30,19 @@ $sql=file_get_contents(__DIR__.'/../../database/crear_planificador_ot.sql');
 preg_match_all('/CREATE TABLE IF NOT EXISTS\s+\w+\s*\(.*?\) ENGINE=InnoDB[^;]*;/s',$sql,$matches);
 assertOt(count($matches[0])===3,'SQL debe tener tres tablas');
 foreach($matches[0] as $statement)$pdo->exec($statement);
+foreach(['crear_catalogo_servicios_ot.sql','vincular_servicios_ensayos.sql','crear_cotizaciones.sql'] as $migration){
+    $pdo->exec(file_get_contents(__DIR__.'/../../database/'.$migration));
+}
+$pdo->exec(file_get_contents(__DIR__.'/../sql/2026_11_23_vehiculos_ot.sql'));
+$workId=(int)$pdo->query("SELECT id FROM obras WHERE nombre='Obra Norte'")->fetchColumn();
+if(!$workId)throw new RuntimeException('Falta obra de prueba del catálogo');
+$pdo->exec("INSERT INTO catalogo_servicios(nombre,unidad) VALUES('Densidad de prueba','punto')");
+$serviceId=(int)$pdo->lastInsertId();
+$q=$pdo->prepare("INSERT INTO cotizaciones(numero,obra_id,moneda,estado) VALUES('CI-OT-001',?,'CLP','aprobada')");
+$q->execute([$workId]);$quoteId=(int)$pdo->lastInsertId();
+$q=$pdo->prepare("INSERT INTO cotizacion_servicios(cotizacion_id,servicio_id,nombre,unidad,cantidad,precio_unitario) VALUES(?,?,'Densidad de prueba','punto',100,1000)");
+$q->execute([$quoteId,$serviceId]);
+
 
 $findUser=$pdo->prepare('SELECT id FROM usuarios WHERE email=?');
 $byEmail=static function(string $email) use($findUser): int {
@@ -53,13 +66,16 @@ $plan=[
  'comuna'=>'Talca','actividad'=>'Ensayos de densidad',
  'inicio'=>'2026-11-24T08:00','fin'=>'2026-11-24T12:00',
  'estado'=>'planificada','prioridad'=>'normal','observaciones'=>'Punto de encuentro',
- 'personal'=>[$lab,$digit]
+ 'personal'=>[$lab,$digit], 'obra_id'=>$workId,'cotizacion_id'=>$quoteId,
+ 'servicios'=>[['servicio_id'=>$serviceId,'cantidad'=>1]]
 ];
 expectOtFailure(fn()=>OrdenTrabajo::validate([...$plan,'fin'=>'2026-11-24T07:00']),0,'fin anterior');
 expectOtFailure(fn()=>OrdenTrabajo::validate([...$plan,'estado'=>'cualquiera']),0,'estado inválido');
 expectOtFailure(fn()=>OrdenTrabajo::validate([...$plan,'inicio'=>'2026-02-30T10:00']),0,'fecha inexistente');
 expectOtFailure(fn()=>OrdenTrabajo::validate([...$plan,'personal'=>[$lab,$lab]]),0,'personal duplicado');
 expectOtFailure(fn()=>OrdenTrabajo::validate([...$plan,'destino'=>'']),0,'destino faltante');
+expectOtFailure(fn()=>$model->create([...$plan,'cotizacion_id'=>null],$admin),0,'OT sin cotización aprobada');
+expectOtFailure(fn()=>$model->create([...$plan,'servicios'=>[['servicio_id'=>$serviceId,'cantidad'=>101]]],$admin),0,'cantidad superior al saldo cotizado');
 $first=$model->create($plan,$admin);
 assertOt($first>0,'guardar OT');
 $original=$model->find($first,$viewerAdmin);

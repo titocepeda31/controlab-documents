@@ -55,11 +55,14 @@ async function request(url,method='GET',mode='navigate'){
  assert.equal(await request('https://controlab.example/demo/api/session'),null,'La API no se debe interceptar');
  assert.equal(await request('https://controlab.example/demo/', 'POST'),null,'Los POST no se deben interceptar');
  connected=false;
- for(const path of ['/demo/','/demo/formulario.html','/demo/index.php']){
+ for(const path of ['/demo/formulario.html']){
   const reply=await request('https://controlab.example'+path);
   assert.ok(reply,'La ruta de entrada '+path+' debe abrir sin conexión');
   assert.ok((await reply.text()).startsWith('cached'),'Debe servirse contenido local');
  }
+ for(const path of ['/demo/','/demo/index.php','/demo/dashboard.html','/demo/ensayos-tecnicos.html']){
+  assert.equal(await request('https://controlab.example'+path),null,'La portada y los módulos privados no deben servirse desde caché: '+path);
+ }
  assert.equal([...names.values()].some(m=>[...m.keys()].some(k=>k.includes('/api/'))),false,'La API no debe almacenarse');
- console.log('OK: formulario disponible offline en tres rutas, sin cachear API.');
+ console.log('OK: formulario disponible offline; portada y módulos privados excluidos, sin cachear API.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

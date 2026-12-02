@@ -88,3 +88,10 @@ $app->get('/api/laboratorio/estudio',[$laboratorioController,'estudioDetalle']);
 $app->get('/api/laboratorio/resultados-estudio',[$laboratorioController,'resultadosEstudio']);
 
 $app->get('/api/laboratorio/obra',[$laboratorioController,'obraEstudios']);
+
+
+// CL-003: piloto técnico independiente. No altera las rutas anteriores.
+$technicalForms = new \Demo\Controllers\TechnicalFormController($db,$config);
+$app->get('/api/ensayos-tecnicos/definiciones',[$technicalForms,'catalog']);
+$app->post('/api/ensayos-tecnicos/calcular',[$technicalForms,'preview']);
+$app->post('/api/ensayos-tecnicos/guardar',[$technicalForms,'save']);

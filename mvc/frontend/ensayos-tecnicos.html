@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="es-CL"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Motor de ensayos técnicos — piloto</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/core@1.0.0/dist/css/tabler.min.css">
+<link rel="stylesheet" href="./assets/css/app.css"></head>
+<body><main class="container-xl py-4" style="max-width:960px">
+<a href="./laboratorio.html">Volver al laboratorio</a>
+<h1 class="mt-3">Registro técnico de ensayos</h1>
+<p class="alert alert-warning">Piloto no validado. Usar exclusivamente datos ficticios. No genera informes oficiales.</p>
+<p id="notice" role="status" aria-live="polite"></p>
+<section id="workspace" hidden>
+<form id="capture" class="card"><div class="card-body">
+<label for="definition" class="form-label">Tipo de ensayo</label><select id="definition" class="form-select mb-3"></select>
+<div id="fields"></div><div id="tables"></div>
+<div class="mt-3"><button id="calculate" class="btn btn-primary" type="submit">Calcular en servidor</button></div>
+<div id="output" class="mt-3" aria-live="polite"></div>
+<fieldset id="saveSection" class="mt-4" hidden><legend>Guardar borrador de prueba</legend>
+<label for="sample" class="form-label">ID de muestra ficticia existente</label><input id="sample" type="number" min="1" step="1" class="form-control mb-2">
+<label for="date" class="form-label">Fecha</label><input id="date" type="date" class="form-control mb-2">
+<button id="save" type="button" class="btn btn-outline-primary">Guardar borrador</button>
+<button id="reset" type="button" class="btn btn-link">Nuevo registro</button>
+</fieldset></div></form></section>
+</main><script src="./ensayos-tecnicos.js" defer></script></body></html>
