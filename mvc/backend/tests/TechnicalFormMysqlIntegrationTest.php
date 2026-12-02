@@ -45,4 +45,12 @@ $q=$p->prepare('SELECT e.ensayo_codigo,r.datos FROM lab_resultados r JOIN lab_ej
 verify($row['ensayo_codigo']==='S01','código S01');
 $gData=json_decode($db->reportCrypto()->decryptBytes($g['id'],$row['datos'],'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
 verify(abs($gData['resultados']['pasa_008']-12)<1e-9&&count($gData['curva'])===7,'granulometría persistida');
+require_once __DIR__.'/AtterbergTest.php';
+foreach([[TechnicalForm::LL,'S03',true,'10000000-0000-4000-8000-000000000004','ll',40],[TechnicalForm::LP,'S04',false,'10000000-0000-4000-8000-000000000005','ip',19.5]] as [$def,$code,$liquid,$uuid,$key,$expected]){
+    $saved=$model->save(1,'2026-12-02',$uuid,1,$def,attInput($liquid));
+    $q=$p->prepare('SELECT e.ensayo_codigo,r.datos FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id WHERE r.id=?');$q->execute([$saved['id']]);$row=$q->fetch();
+    verify($row['ensayo_codigo']===$code,'código Atterberg');
+    $data=json_decode($db->reportCrypto()->decryptBytes($saved['id'],$row['datos'],'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
+    verify(abs($data['resultados'][$key]-$expected)<=.1,'resultado Atterberg recuperado');
+}
 echo "OK MariaDB: persistencia cifrada, recarga, idempotencia, conflicto y rollback\n";
