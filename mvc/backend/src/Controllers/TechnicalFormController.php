@@ -13,9 +13,14 @@ use RuntimeException;
 
 final class TechnicalFormController {
     public function __construct(private Database $db,private array $config) {}
+    private function technicalAccess():array{
+        $u=Security::requireRole('administrador','laboratorista','digitador');
+        if($u['rol']!=='administrador'&&($this->config['technical_forms_test_write']??false)!==true)throw new RuntimeException('Acceso técnico no habilitado fuera de pruebas',403);
+        return $u;
+    }
     public function catalog(Request $r,Response $s): Response {
-        Security::requireRole('administrador');
-        return Http::json($s,['definiciones'=>TechnicalForm::catalog(),
+        $u=$this->technicalAccess();
+        return Http::json($s,['definiciones'=>TechnicalForm::catalog(),'usuario_id'=>(int)$u['id'],'rol'=>$u['rol'],'codigos_competencia'=>\Demo\Models\TechnicalFormRecord::competenceCodes(),
             'referencia_externa'=>TechnicalForm::externalReferenceSchema(),'terreno'=>TechnicalForm::fieldSchema(),'exploracion'=>TechnicalForm::explorationSchema(),'hidraulica'=>TechnicalForm::waterSchema(),'guardado_habilitado'=>($this->config['technical_forms_test_write']??false)===true]);
     }
     private function payload(array $a): array {
@@ -24,11 +29,11 @@ final class TechnicalFormController {
         return TechnicalForm::calculate($a['definicion_id'],$a['entrada']);
     }
     public function preview(Request $r,Response $s): Response {
-        Security::requireRole('administrador');Security::csrf($r);
+        $this->technicalAccess();Security::csrf($r);
         return Http::json($s,$this->payload(Http::jsonBody($r)));
     }
     public function classification(Request $r,Response $s): Response {
-        Security::requireRole('administrador');Security::csrf($r);
+        $this->technicalAccess();Security::csrf($r);
         if(($this->config['technical_forms_test_write']??false)!==true)throw new RuntimeException('Clasificación habilitada solo en entorno de pruebas',403);
         $a=Http::jsonBody($r);$sample=filter_var($a['muestra_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
         if($sample===false)throw new InvalidArgumentException('Muestra inválida');
@@ -38,7 +43,7 @@ final class TechnicalFormController {
         return Http::json($s,$model->classifySample($sample,$a['resultados']));
     }
     public function relativeDensity(Request $r,Response $s): Response {
-        Security::requireRole('administrador');Security::csrf($r);
+        $this->technicalAccess();Security::csrf($r);
         if(($this->config['technical_forms_test_write']??false)!==true)throw new RuntimeException('Solo entorno de pruebas',403);
         $a=Http::jsonBody($r);$sample=filter_var($a['muestra_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
         if($sample===false)throw new InvalidArgumentException('Muestra inválida');
@@ -49,7 +54,7 @@ final class TechnicalFormController {
         return Http::json($s,$model->relativeSample($sample,$a['resultados'],(float)$field,$origin));
     }
     public function cbrProctor(Request $r,Response $s):Response{
-        Security::requireRole('administrador');Security::csrf($r);
+        $this->technicalAccess();Security::csrf($r);
         if(($this->config['technical_forms_test_write']??false)!==true)throw new RuntimeException('Solo entorno de pruebas',403);
         $a=Http::jsonBody($r);$sample=filter_var($a['muestra_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
         $id=filter_var($a['resultado_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
@@ -57,7 +62,7 @@ final class TechnicalFormController {
         return Http::json($s,(new \Demo\Models\TechnicalFormRecord($this->db))->cbrProctor($sample,$id));
     }
     public function fieldBatch(Request $r,Response $s):Response{
-        $u=Security::requireRole('administrador');Security::csrf($r);$a=Http::jsonBody($r);
+        $u=$this->technicalAccess();Security::csrf($r);$a=Http::jsonBody($r);
         $enabled=($this->config['technical_forms_test_write']??false)===true;
         $model=new \Demo\Models\TechnicalFormRecord($this->db);
         if(($a['accion']??null)==='referencias'){
@@ -80,7 +85,7 @@ final class TechnicalFormController {
         return Http::json($s,$model->fieldBatch($a['metodo'],$a['comunes'],$a['controles'],(int)$u['id'],$write));
     }
     public function exploration(Request $r,Response $s):Response {
-        $u=Security::requireRole('administrador');Security::csrf($r);$a=Http::jsonBody($r);
+        $u=$this->technicalAccess();Security::csrf($r);$a=Http::jsonBody($r);
         $action=$a['accion']??null;
         if($action==='previsualizar'){
             if(!is_array($a['entrada']??null))throw new InvalidArgumentException('Entrada inválida');
@@ -98,7 +103,7 @@ final class TechnicalFormController {
         return Http::json($s,$v,$v['repetido']?200:201);
     }
     public function water(Request $r,Response $s):Response{
-        $u=Security::requireRole('administrador');Security::csrf($r);$a=Http::jsonBody($r);
+        $u=$this->technicalAccess();Security::csrf($r);$a=Http::jsonBody($r);
         $action=$a['accion']??null;
         if($action==='calcular'){
             if(!is_string($a['metodo']??null)||!is_array($a['entrada']??null))throw new InvalidArgumentException('Entrada requerida');
@@ -115,11 +120,22 @@ final class TechnicalFormController {
     }
 
     public function review(Request $r,Response $s):Response{
-        $u=Security::requireRole('administrador');Security::csrf($r);
+        $u=$this->technicalAccess();Security::csrf($r);
         if(($this->config['technical_forms_test_write']??false)!==true)throw new RuntimeException('Solo entorno de pruebas',403);
         $a=Http::jsonBody($r);$m=new \Demo\Models\TechnicalFormRecord($this->db);$actor=(int)$u['id'];
         $id=filter_var($a['id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
         $action=$a['accion']??null;$kind=$a['tipo']??null;
+        if(in_array($action,['mis_competencias','competencias','competencia_historial','competencia_cambiar'],true)){
+            if($action==='mis_competencias')return Http::json($s,$m->competenceStatus($actor));
+            Security::requireRole('administrador');
+            $target=filter_var($a['usuario_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            if($target===false)throw new InvalidArgumentException('Usuario inválido');
+            if($action==='competencias')return Http::json($s,$m->competenceStatus($target));
+            if(!is_string($a['codigo']??null))throw new InvalidArgumentException('Código inválido');
+            if($action==='competencia_historial')return Http::json($s,$m->competenceHistory($target,$a['codigo']));
+            if(!is_string($a['decision']??null)||!is_string($a['nota']??null)||(isset($a['vigente_hasta'])&&!is_string($a['vigente_hasta'])))throw new InvalidArgumentException('Decisión y evidencia requeridas');
+            return Http::json($s,$m->changeCompetence($actor,$target,$a['codigo'],$a['decision'],$a['vigente_hasta']??null,$a['nota']),201);
+        }
         if($action==='crear_externa'){
             if(!is_array($a['entrada']??null))throw new InvalidArgumentException('Datos externos requeridos');
             return Http::json($s,$m->createExternalReference($actor,$a['entrada']),201);
@@ -148,7 +164,7 @@ final class TechnicalFormController {
         return Http::json($s,$m->reviewAction($kind,$id,$actor,$action,$a['hash'],$a['nota'],($a['confirmado']??false)===true));
     }
     public function save(Request $r,Response $s): Response {
-        $u=Security::requireRole('administrador');Security::csrf($r);
+        $u=$this->technicalAccess();Security::csrf($r);
         if(($this->config['technical_forms_test_write']??false)!==true)
             throw new RuntimeException('Guardado piloto deshabilitado; requiere entorno de pruebas',403);
         $a=Http::jsonBody($r);

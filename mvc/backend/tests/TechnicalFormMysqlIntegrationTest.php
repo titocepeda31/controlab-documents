@@ -135,6 +135,19 @@ foreach(['S18','S36','S37','S38'] as $i=>$code){
 }
 verify(count($model->waterResults(1))===6&&count($model->fieldResults(1))===16,'recuperación complementarios separada');
 $p->exec(file_get_contents(__DIR__.'/../../database/crear_revision_tecnica_piloto.sql'));
+$p->exec("CREATE TABLE usuarios(id INT UNSIGNED PRIMARY KEY,activo TINYINT NOT NULL) ENGINE=InnoDB");
+$p->exec(file_get_contents(__DIR__.'/../../database/crear_perfiles_usuarios.sql'));
+$p->exec("INSERT INTO usuarios VALUES(1,1),(2,1),(3,1),(4,1)");
+$p->exec("INSERT INTO usuario_perfiles(usuario_id,nombre,rol) VALUES(1,'CI admin','administrador'),(2,'CI lab','laboratorista'),(3,'CI digit','digitador'),(4,'CI admin2','administrador')");
+$p->exec(file_get_contents(__DIR__.'/../../database/crear_competencias_tecnicas_piloto.sql'));
+$expiry=gmdate('Y-m-d',strtotime('+30 days'));
+try{$model->requireCompetence(2,'S02');throw new LogicException('Competencia inexistente');}catch(RuntimeException $e){verify($e->getCode()===403,'denegación sin autorización');}
+try{$model->changeCompetence(1,1,'S02','otorgada',$expiry,'CI');throw new LogicException('Autoasignación');}catch(InvalidArgumentException){}
+try{$model->changeCompetence(1,3,'S02','otorgada',$expiry,'CI');throw new LogicException('Digitador autorizado a revisar');}catch(InvalidArgumentException){}
+foreach(['S02','S10','S11','S12','S14','S16','REF_PROCTOR','REF_RELATIVA','EXT_PROCTOR'] as $scope)$model->changeCompetence(1,2,$scope,'otorgada',$expiry,'Evidencia ficticia CI');
+verify($model->requireCompetence(2,'S02')['codigo']==='S02','permiso específico');
+try{$model->requireCompetence(2,'S01');throw new LogicException('Competencia de otro ensayo');}catch(RuntimeException $e){verify($e->getCode()===403,'aislamiento por código');}
+
 $rv=$model->reviewDetail('resultado',$first['id']);
 $model->reviewAction('resultado',$first['id'],1,'solicitado',$rv['hash'],'Solicitud ficticia');
 try{$model->reviewAction('resultado',$first['id'],1,'aprobado_piloto',$rv['hash'],'Autoaprobación',true);throw new LogicException('Autoaprobación');}catch(RuntimeException $e){verify($e->getCode()===409,'segundo usuario');}
@@ -190,4 +203,10 @@ $rid=$x['controles'][0]['id'];$rv=$model->reviewDetail('resultado',$rid);verify(
 $model->reviewAction('resultado',$rid,1,'solicitado',$rv['hash'],'CI');$model->reviewAction('resultado',$rid,2,'aprobado_piloto',$rv['hash'],'CI',true);
 $ext['informe']='CI-EXT-RECH';$reject=$model->createExternalReference(1,$ext);$rd=$model->externalReferenceDetail($reject['id']);$model->reviewExternalReference($reject['id'],2,$rd['hash'],'rechazada','No corresponde',false);
 $cx['referencia_revisada_id']=$reject['id'];try{$model->fieldBatch('S14',$cx,$rx,1,false);throw new LogicException('Referencia rechazada');}catch(InvalidArgumentException){}
+$model->changeCompetence(1,2,'S02','revocada',null,'CI revoca');
+try{$model->requireCompetence(2,'S02');throw new LogicException('Revocación ignorada');}catch(RuntimeException $e){verify($e->getCode()===403,'revocación inmediata');}
+verify(count($model->competenceHistory(2,'S02')['historial'])===2,'historial competencia');
+verify($model->reviewDetail('resultado',$cor['id'])['historial'][0]['detalle']['competencia']['codigo']==='S02','evidencia histórica autorización');
+$p->exec("UPDATE usuario_perfiles SET version_credenciales=2 WHERE usuario_id=2");
+try{$model->requireCompetence(2,'S14');throw new LogicException('Credenciales cambiadas');}catch(RuntimeException $e){verify($e->getCode()===403,'cambio de credenciales invalida permiso');}
 echo "OK MariaDB: persistencia cifrada, recarga, idempotencia, conflicto y rollback\n";
