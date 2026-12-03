@@ -496,8 +496,60 @@ $('depRevoke').onclick=async()=>{
  depBusy=true;try{await api('/ensayos-tecnicos/revision',{accion:'revocar_referencia',origen:origin,id,nota:note});depStatus('Referencia revocada. Consulta dependientes.');depBusy=false;await depSearch();}catch(e){depStatus(e.message);}finally{depBusy=false;}
 };
 
+
+let drOt=null,drCursor=null,drBusy=false,drSelected=new Set(),drPreview=null;
+const drStatus=t=>$('densityReportStatus').textContent=t;
+function drButtons(){$('densityReportFind').disabled=drBusy;$('densityReportNext').disabled=drBusy||drCursor===null;$('densityReportPreview').disabled=drBusy||drSelected.size===0||drSelected.size>60;$('densityReportPrint').disabled=drBusy||!drPreview;}
+function drInvalidate(){drPreview=null;$('densityReportOutput').replaceChildren();drButtons();}
+function drReset(){drOt=null;drCursor=null;drSelected.clear();$('densityReportHeader').replaceChildren();$('densityReportChoices').replaceChildren();drInvalidate();}
+function drHeader(h){return 'OT '+(h.numero_ot||'#'+h.ot_id)+' | Cliente OT: '+h.cliente_ot+' | Obra: '+h.obra_ot+' | '+h.direccion_ot+', '+h.comuna_ot+' | Empresa actual: '+h.empresa_actual;}
+async function drFind(next=false){
+ if(drBusy)return;const ot=$('densityReportOt').value;
+ if(!next)drReset();if(next&&(drOt!==ot||drCursor===null))return;
+ drBusy=true;drButtons();try{
+ const v=await api('/ensayos-tecnicos/revision',{accion:'informe_densidades_candidatos',ot_id:ot,despues:next?drCursor:0});
+ if($('densityReportOt').value!==ot)return;
+ drOt=ot;drCursor=v.siguiente;$('densityReportHeader').textContent=drHeader(v.encabezado);
+ for(const r of v.controles){
+ const w=el('label','d-block border-bottom py-2'),check=el('input','form-check-input me-2');check.type='checkbox';check.disabled=!r.elegible;check.checked=drSelected.has(r.id);
+ check.onchange=()=>{if(check.checked){if(drSelected.size>=60){check.checked=false;drStatus('Máximo 60 controles');return;}drSelected.add(r.id);}else drSelected.delete(r.id);drInvalidate();};
+ w.append(check,document.createTextNode('#'+r.id+' v'+r.version+' · '+r.codigo+' · '+r.metodo+(r.elegible?' · '+r.material+' · '+r.fecha:' · No elegible: '+r.motivo)));$('densityReportChoices').append(w);
+ }
+ drStatus('Selecciona controles revisados. '+(drCursor===null?'Fin de búsqueda.':'Hay más controles.'));
+ }catch(e){drStatus(e.message);}finally{drBusy=false;drButtons();}
+}
+const drNumber=v=>v==null?'—':Number(v).toLocaleString('es-CL',{maximumFractionDigits:2});
+function drRender(v){
+ const root=$('densityReportOutput');root.replaceChildren();
+ for(const p of v.paginas){
+ const sheet=el('article','density-report-sheet');sheet.append(el('p','density-report-mark',v.leyenda),el('h3','','Densidades en terreno — '+(v.metodo==='S14'?'Método nuclear':'Cono de arena')),el('p','',drHeader(p.encabezado)),el('p','','Generado UTC: '+v.generado_utc+' | Página '+p.pagina+' de '+p.total_paginas+' | Controles: '+v.cantidad));
+ const table=el('table'),head=el('thead'),hr=el('tr');
+ for(const label of ['Control / fecha','Ubicación, estructura y capa','Material y procedencia','Densidades kg/m³ / humedad %','Referencia / resultado %','Trazabilidad'])hr.append(el('th','',label));head.append(hr);table.append(head);const tbody=el('tbody');
+ for(const r of p.controles){
+ const c=r.contexto.comunes,x=r.contexto.punto,m=r.contexto.material,d=r.resultados,ref=r.referencia;
+ const source=ref.origen==='externo'?[ref.documento.laboratorio,'Informe '+ref.documento.informe+' v'+ref.documento.version_documento,'Muestra '+ref.documento.muestra].join(' · '):ref.fuentes.map(s=>'Resultado '+s.resultado_id+' v'+s.version).join(' / ');
+ const values=ref.metodo==='proctor'?'DMCS '+drNumber(ref.valores.dmcs_kg_m3)+'; compactación '+drNumber(d.compactacion_pct):'Mín '+drNumber(ref.valores.dmin_kg_m3)+'; máx '+drNumber(ref.valores.dmax_kg_m3)+'; DR '+drNumber(d.densidad_relativa_pct);
+ const tr=el('tr');for(const value of [r.codigo+' · '+r.fecha+(x.hora?' '+x.hora:''),[x.ubicacion,x.sector,x.estructura,'Capa '+x.capa,x.kilometraje,x.lado,'Prof. '+drNumber(x.profundidad_cm)+' cm',x.espesor_cm!=null?'Esp. '+drNumber(x.espesor_cm)+' cm':null].filter(Boolean).join(' · '),[m.nombre,m.identificacion,m.tipo,m.procedencia,m.proveedor].filter(Boolean).join(' · ')||'—','Húmeda '+drNumber(d.dch_kg_m3)+'; seca '+drNumber(d.dcs_kg_m3)+'; humedad '+drNumber(d.humedad_pct),ref.origen+' #'+ref.id+' · '+source+' · '+values,'Registro #'+r.resultado_id+' v'+r.version+' · Revisión #'+r.revision.evento_id+' · usuario '+r.revision.actor_id+' · '+c.ejecutor+' · '+c.equipo])tr.append(el('td','',value));tbody.append(tr);
+ }
+ table.append(tbody);sheet.append(table,el('p','','Valores mostrados con hasta dos decimales; redondeo y método por validar. Sin declaración de conformidad.'));
+ if(p.fin_informe)sheet.append(el('p','density-report-mark','FIN DEL INFORME PRELIMINAR — NO VÁLIDO'));
+ root.append(sheet);
+ }
+}
+async function drGenerate(print=false){
+ if(drBusy||!drSelected.size||drOt!==$('densityReportOt').value)return;
+ const ot=drOt,ids=[...drSelected];drBusy=true;drInvalidate();
+ try{
+ const v=await api('/ensayos-tecnicos/revision',{accion:'informe_densidades_previo',ot_id:ot,resultados:ids});
+ if(drOt!==ot||$('densityReportOt').value!==ot||JSON.stringify([...drSelected])!==JSON.stringify(ids))return;
+ drRender(v);drPreview=v;drStatus(v.cantidad+' controles; '+v.paginas.length+' páginas previstas. No válido para emisión.');
+ if(print){document.body.classList.add('density-report-print');try{window.print();}finally{document.body.classList.remove('density-report-print');}}
+ }catch(e){drStatus(e.message);}finally{drBusy=false;drButtons();}
+}
+$('densityReportOt').oninput=drReset;$('densityReportFind').onclick=()=>drFind();$('densityReportNext').onclick=()=>drFind(true);$('densityReportPreview').onclick=()=>drGenerate();$('densityReportPrint').onclick=()=>drGenerate(true);
+
 (async()=>{try{const s=await api('/session',{});if(!s.autenticado||!['administrador','laboratorista','digitador'].includes(s.rol))throw Error('Acceso técnico de pruebas requerido');csrf=s.csrf;
  const v=await api('/ensayos-tecnicos/definiciones');technicalUserId=Number(v.usuario_id);technicalRole=v.rol;defs=v.definiciones;for(const d of defs){const o=el('option','',d.nombre);o.value=d.id;$('definition').append(o);}
- $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);expInit(v.exploracion,v.guardado_habilitado);waterInit(v.hidraulica,v.guardado_habilitado);$('reviewWorkspace').hidden=!v.guardado_habilitado;if(v.guardado_habilitado){externalInit(v.referencia_externa);competenceInit(v.codigos_competencia);$('dependencyWorkspace').hidden=false;}
+ $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);expInit(v.exploracion,v.guardado_habilitado);waterInit(v.hidraulica,v.guardado_habilitado);$('reviewWorkspace').hidden=!v.guardado_habilitado;if(v.guardado_habilitado){externalInit(v.referencia_externa);competenceInit(v.codigos_competencia);$('dependencyWorkspace').hidden=false;$('densityReportWorkspace').hidden=false;drButtons();}
  }catch(e){notice(e.message+' — ingresa desde el sistema existente.');}})();
 })();
