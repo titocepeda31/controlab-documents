@@ -64,6 +64,80 @@ final class TechnicalFormRecord {
         if(($v['definicion_id']??null)!==$def||($v['requiere_repeticion']??true)!==false||!in_array($method,['B','D'],true)||!is_numeric($v['resultados']['dmcs']??null)||!is_numeric($v['resultados']['ho']??null))throw new InvalidArgumentException('Proctor incompatible: requiere B/D, DMCS y HO calculadas y sin repetición');
         return ['resultado_id'=>$id,'version'=>(int)$r['version'],'definicion_id'=>$def,'energia'=>$r['ensayo_codigo']==='S09'?'normal':'modificado','metodo'=>$method,'dmcs'=>$v['resultados']['dmcs'],'ho'=>$v['resultados']['ho']];
     }
+
+    private function fieldSource(int $material,int $id,array $allowed):array{
+        $q=$this->db->connection()->prepare("SELECT r.id,r.version,r.datos,e.ensayo_codigo,m.id AS muestra_id FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id JOIN lab_muestras m ON m.id=e.muestra_id WHERE r.id=? AND m.material_id=? AND r.estado='borrador'");
+        $q->execute([$id,$material]);$r=$q->fetch();
+        if(!$r||!isset($allowed[$r['ensayo_codigo']]))throw new InvalidArgumentException('Referencia incompatible o de otro material');
+        [$def,$key]=$allowed[$r['ensayo_codigo']];
+        $v=json_decode($this->db->reportCrypto()->decryptBytes($id,$r['datos'],'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
+        if(($v['definicion_id']??null)!==$def||($v['requiere_repeticion']??true)!==false||!is_numeric($v['resultados'][$key]??null))throw new InvalidArgumentException('Referencia no calculada o requiere repetición');
+        return ['resultado_id'=>$id,'version'=>(int)$r['version'],'muestra_id'=>(int)$r['muestra_id'],'definicion_id'=>$def,'valor'=>(float)$v['resultados'][$key]];
+    }
+    public function fieldBatch(string $method,array $common,array $rows,int $actor,bool $write):array{
+        $records=TechnicalForm::fieldBatch($method,$common,$rows);$c=$records[0]['contexto']['comunes'];
+        $pdo=$this->db->connection();
+        $needsRef=$c['referencia']!=='sin_referencia';
+        if(($write||$needsRef)&&($c['ot_id']===null||$c['material_id']===null))throw new InvalidArgumentException('Selecciona OT y material existentes');
+        if(!$write&&!$needsRef)return ['controles'=>$records,'guardado'=>false];
+        if($write){
+            $count=(int)$pdo->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('lab_materiales','lab_material_detalle','lab_tipos_material','lab_puntos_control','lab_ejecuciones','lab_resultados','lab_form_envios','ot_ordenes','ot_obra_vinculos') AND ENGINE='InnoDB'")->fetchColumn();
+            if($count!==9)throw new RuntimeException('Esquema de terreno no preparado',409);
+            $pdo->beginTransaction();
+        }
+        try{
+            $q=$pdo->prepare("SELECT m.id,m.nombre,m.obra_id,d.identificacion,d.procedencia,d.proveedor,t.nombre AS tipo FROM lab_materiales m LEFT JOIN lab_material_detalle d ON d.material_id=m.id LEFT JOIN lab_tipos_material t ON t.id=d.tipo_id JOIN ot_obra_vinculos v ON v.obra_id=m.obra_id JOIN ot_ordenes o ON o.id=v.ot_id WHERE m.id=? AND o.id=? AND o.estado<>'cancelada'".($write?' FOR UPDATE':''));
+            $q->execute([(int)$c['material_id'],(int)$c['ot_id']]);$mat=$q->fetch();if(!$mat)throw new InvalidArgumentException('Material y OT no corresponden a la misma obra activa');
+            $sources=[];
+            foreach($records as $i=>&$r){
+                $p=$r['contexto']['punto'];$r['contexto']['material']=['id'=>(int)$mat['id'],'nombre'=>$mat['nombre'],'obra_id'=>(int)$mat['obra_id'],'identificacion'=>$mat['identificacion'],'tipo'=>$mat['tipo'],'procedencia'=>$mat['procedencia'],'proveedor'=>$mat['proveedor']];
+                $dry=$r['resultados']['dcs_kg_m3'];$material=(int)$mat['id'];
+                if($c['referencia']==='proctor'){
+                    $id=(int)$p['proctor_id'];$src=$sources[$id]??=$this->fieldSource($material,$id,['S09'=>[TechnicalForm::PN,'dmcs'],'S10'=>[TechnicalForm::PM,'dmcs']]);
+                    if($src['valor']<=0)throw new InvalidArgumentException('DMCS inválida');
+                    $r['fuentes']=['proctor'=>$src];$r['resultados']['dmcs_kg_m3']=$src['valor'];$r['resultados']['compactacion_pct']=100*$dry/$src['valor'];
+                }elseif($c['referencia']==='relativa'){
+                    // No reutilizar caché entre tipos: validar cada referencia por código.
+                    $min=$this->fieldSource($material,(int)$p['dmin_id'],['S11'=>[TechnicalForm::DMIN,'dmin']]);
+                    $max=$this->fieldSource($material,(int)$p['dmax_id'],['S12'=>[TechnicalForm::DMAX,'dmax']]);
+                    if($min['muestra_id']!==$max['muestra_id'])throw new InvalidArgumentException('Densidades extremas deben corresponder a la misma muestra');
+                    $dr=TechnicalForm::relativeDensity($min['valor'],$max['valor'],$dry);
+                    $r['fuentes']=['minima'=>$min,'maxima'=>$max];$r['resultados']['dmin_kg_m3']=$min['valor'];$r['resultados']['dmax_kg_m3']=$max['valor'];$r['resultados']['densidad_relativa_pct']=$dr['densidad_relativa_pct'];$r['avisos']=array_merge($r['avisos'],$dr['avisos']);
+                }
+                $r['avisos'][]='Resultado piloto; referencia y aplicabilidad no aprobadas. No constituye aceptación de compactación.';
+                if(!$write)continue;
+                $uuid=$rows[$i]['client_uuid']??null;
+                if(!is_string($uuid)||!preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/D',$uuid))throw new InvalidArgumentException('Identificador de envío inválido');
+                $json=json_encode($r,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);
+                $hash=hash('sha256',$json);
+                $q=$pdo->prepare('INSERT INTO lab_form_envios(actor_id,client_uuid,request_hash) VALUES(?,?,?) ON DUPLICATE KEY UPDATE client_uuid=client_uuid');$q->execute([$actor,$uuid,$hash]);
+                $q=$pdo->prepare('SELECT request_hash,resultado_id FROM lab_form_envios WHERE actor_id=? AND client_uuid=? FOR UPDATE');$q->execute([$actor,$uuid]);$sent=$q->fetch();
+                if(!hash_equals($sent['request_hash'],$hash))throw new RuntimeException('Identificador ya utilizado con otros datos',409);
+                if($sent['resultado_id']!==null){$r['id']=(int)$sent['resultado_id'];$r['repetido']=true;continue;}
+                $q=$pdo->prepare('SELECT id FROM lab_puntos_control WHERE ot_id=? AND codigo=? FOR UPDATE');$q->execute([(int)$c['ot_id'],$p['codigo']]);
+                if($q->fetchColumn())throw new RuntimeException('Código de control ya existe en la OT: '.$p['codigo'],409);
+                $q=$pdo->prepare('INSERT INTO lab_puntos_control(material_id,ot_id,codigo,creado_por) VALUES(?,?,?,?)');$q->execute([$material,(int)$c['ot_id'],$p['codigo'],$actor]);$point=(int)$pdo->lastInsertId();
+                $q=$pdo->prepare('INSERT INTO lab_ejecuciones(muestra_id,punto_id,ensayo_codigo,fecha,creado_por) VALUES(NULL,?,?,?,?)');$q->execute([$point,$method,$c['fecha'],$actor]);$execution=(int)$pdo->lastInsertId();
+                $q=$pdo->prepare('INSERT INTO lab_resultados(ejecucion_id,version,creado_por) VALUES(?,1,?)');$q->execute([$execution,$actor]);$id=(int)$pdo->lastInsertId();
+                $q=$pdo->prepare('UPDATE lab_resultados SET datos=? WHERE id=?');$q->execute([$this->db->reportCrypto()->encryptBytes($id,$json,'lab_resultado'),$id]);
+                $q=$pdo->prepare('UPDATE lab_form_envios SET resultado_id=? WHERE actor_id=? AND client_uuid=?');$q->execute([$id,$actor,$uuid]);$r['id']=$id;$r['repetido']=false;
+            }unset($r);
+            if($write)$pdo->commit();
+            return ['controles'=>$records,'guardado'=>$write];
+        }catch(\Throwable $e){if($write&&$pdo->inTransaction())$pdo->rollBack();throw $e;}
+    }
+    public function fieldResults(int $ot):array{
+        $q=$this->db->connection()->prepare("SELECT r.id,r.version,r.datos,e.ensayo_codigo,p.codigo FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id JOIN lab_puntos_control p ON p.id=e.punto_id WHERE p.ot_id=? AND r.estado='borrador' AND e.ensayo_codigo IN ('S14','S15') ORDER BY r.id DESC LIMIT 200");
+        $q->execute([$ot]);$out=[];
+        foreach($q->fetchAll() as $row){
+            if(!is_string($row['datos'])||!\Demo\Core\ReportCrypto::isEncrypted($row['datos']))continue;
+            $v=json_decode($this->db->reportCrypto()->decryptBytes((int)$row['id'],$row['datos'],'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
+            if(($v['definicion_id']??null)!==$row['ensayo_codigo'].'-campo-piloto-v1')continue;
+            $out[]=$v+['id'=>(int)$row['id'],'version'=>(int)$row['version']];
+        }
+        return $out;
+    }
+
     public function save(int $sample,string $date,string $uuid,int $actor,string $definition,array $input): array {
         $payload=TechnicalForm::calculate($definition,$input);
         if($definition===TechnicalForm::CBR){

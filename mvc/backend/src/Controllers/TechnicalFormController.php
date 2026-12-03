@@ -16,7 +16,7 @@ final class TechnicalFormController {
     public function catalog(Request $r,Response $s): Response {
         Security::requireRole('administrador');
         return Http::json($s,['definiciones'=>TechnicalForm::catalog(),
-            'guardado_habilitado'=>($this->config['technical_forms_test_write']??false)===true]);
+            'terreno'=>TechnicalForm::fieldSchema(),'guardado_habilitado'=>($this->config['technical_forms_test_write']??false)===true]);
     }
     private function payload(array $a): array {
         if(!is_string($a['definicion_id']??null)||!is_array($a['entrada']??null))
@@ -55,6 +55,21 @@ final class TechnicalFormController {
         $id=filter_var($a['resultado_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
         if($sample===false||$id===false)throw new InvalidArgumentException('Completa muestra y resultado Proctor');
         return Http::json($s,(new \Demo\Models\TechnicalFormRecord($this->db))->cbrProctor($sample,$id));
+    }
+    public function fieldBatch(Request $r,Response $s):Response{
+        $u=Security::requireRole('administrador');Security::csrf($r);$a=Http::jsonBody($r);
+        $enabled=($this->config['technical_forms_test_write']??false)===true;
+        $model=new \Demo\Models\TechnicalFormRecord($this->db);
+        if(($a['accion']??null)==='listar'){
+            if(!$enabled)throw new RuntimeException('Solo entorno de pruebas',403);
+            $ot=filter_var($a['ot_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            if($ot===false)throw new InvalidArgumentException('OT inválida');
+            return Http::json($s,['controles'=>$model->fieldResults($ot),'guardado'=>false]);
+        }
+        if(!in_array($a['accion']??null,['calcular','guardar'],true)||!is_string($a['metodo']??null)||!is_array($a['comunes']??null)||!is_array($a['controles']??null))throw new InvalidArgumentException('Solicitud de terreno inválida');
+        $write=$a['accion']==='guardar';
+        if(!$enabled&&($write||($a['comunes']['referencia']??null)!=='sin_referencia'))throw new RuntimeException('Guardado y referencias de terreno solo en copia de pruebas',403);
+        return Http::json($s,$model->fieldBatch($a['metodo'],$a['comunes'],$a['controles'],(int)$u['id'],$write));
     }
     public function save(Request $r,Response $s): Response {
         $u=Security::requireRole('administrador');Security::csrf($r);

@@ -84,4 +84,24 @@ $payload=json_decode($db->reportCrypto()->decryptBytes($record['id'],$row['datos
 verify($row['ensayo_codigo']==='S13'&&$payload['fuentes']['proctor']['resultado_id']===$pr['id']&&abs($payload['resultados']['cbr_objetivo']-39.8)<.11,'persistencia CBR con fuente');
 try{$model->cbrProctor(999,$pr['id']);throw new LogicException('Proctor ajeno');}catch(InvalidArgumentException){}
 $input['campos']['dmcs']=2001;try{$model->save(1,'2026-12-02','10000000-0000-4000-8000-000000000012',1,TechnicalForm::CBR,$input);throw new LogicException('Referencia manipulada');}catch(InvalidArgumentException){}
+require_once __DIR__.'/TerrenoTest.php';
+$p->exec(file_get_contents(__DIR__.'/../../database/crear_catalogo_materiales.sql'));
+$p->exec("INSERT INTO lab_material_detalle(material_id,tipo_id,identificacion,procedencia,proveedor,creado_por) SELECT 1,id,'MAT-CI','Empréstito ficticio','Proveedor CI',1 FROM lab_tipos_material ORDER BY id LIMIT 1");
+$p->exec("ALTER TABLE ot_ordenes ADD estado VARCHAR(20) NOT NULL DEFAULT 'pendiente'");
+$p->exec("CREATE TABLE ot_obra_vinculos(ot_id BIGINT UNSIGNED PRIMARY KEY,obra_id BIGINT UNSIGNED NOT NULL) ENGINE=InnoDB");
+$p->exec("INSERT INTO ot_ordenes(id) VALUES(1)");
+$p->exec("INSERT INTO ot_obra_vinculos VALUES(1,1)");
+[$common,$rows]=fieldInput();$common['referencia']='proctor';$common['proctor_id']=$extreme['S10'];
+$batch=$model->fieldBatch('S14',$common,$rows,1,true);verify(count($batch['controles'])===14,'lote 14');
+verify(abs($batch['controles'][0]['resultados']['compactacion_pct']-90)<1e-8,'compactación con fuente');
+$recovered=$model->fieldResults(1);verify(count($recovered)===14,'recarga lote cifrado');
+verify($recovered[0]['contexto']['material']['procedencia']==='Empréstito ficticio','procedencia recuperada');
+$again=$model->fieldBatch('S14',$common,$rows,1,true);verify($again['controles'][0]['repetido']===true&&(int)$p->query("SELECT COUNT(*) FROM lab_puntos_control")->fetchColumn()===14,'reintento lote');
+verify((int)$p->query("SELECT COUNT(*) FROM lab_ejecuciones WHERE punto_id IS NOT NULL AND muestra_id IS NULL")->fetchColumn()===14,'sujeto punto no muestra');
+[$cc,$rr]=fieldInput(2,'S15');$cc['referencia']='relativa';$cc['dmin_id']=$extreme['S11'];$cc['dmax_id']=$extreme['S12'];
+$rr[0]['punto']['codigo']='CONO-1';$rr[0]['client_uuid']='30000000-0000-4000-8000-000000000001';$rr[1]['client_uuid']='30000000-0000-4000-8000-000000000002';
+try{$model->fieldBatch('S15',$cc,$rr,1,true);throw new LogicException('Código existente aceptado');}catch(RuntimeException $e){verify($e->getCode()===409,'conflicto');}
+verify((int)$p->query("SELECT COUNT(*) FROM lab_puntos_control")->fetchColumn()===14,'rollback atómico');
+$rr[1]['punto']['codigo']='CONO-2';$cone=$model->fieldBatch('S15',$cc,$rr,1,true);
+verify(abs($cone['controles'][0]['resultados']['densidad_relativa_pct']-66.6666666667)<1e-6,'DR de punto');
 echo "OK MariaDB: persistencia cifrada, recarga, idempotencia, conflicto y rollback\n";

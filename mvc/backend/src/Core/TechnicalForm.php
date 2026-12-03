@@ -562,6 +562,88 @@ final class TechnicalForm {
     }
 
 
+
+    public static function fieldSchema():array {
+        $n=static fn($key,$label,$unit='',$required=true,$min=0,$max=1000000)=>['key'=>$key,'label'=>$label,'type'=>'decimal','unit'=>$unit,'required'=>$required,'min'=>$min,'max'=>$max];
+        $t=static fn($key,$label,$required=true,$max=180)=>['key'=>$key,'label'=>$label,'type'=>'text','required'=>$required,'max_length'=>$max];
+        $s=static fn($key,$label,$options)=>['key'=>$key,'label'=>$label,'type'=>'select','options'=>$options,'required'=>true];
+        $id=static fn($k,$l)=>$n($k,$l,'',false,1,9007199254740991);
+        return ['comunes'=>[$id('ot_id','ID OT de prueba'),$id('material_id','ID material de obra'),
+            $t('fecha','Fecha de ensayo (AAAA-MM-DD)',true,10),$t('estructura','Estructura común'),$t('capa','Capa común'),
+            $t('sector','Sector/tramo común'),$t('ejecutor','Laboratorista'),$t('equipo','Identificación equipo'),
+            $t('calibracion','Referencia de calibración/verificación'),
+            $s('referencia','Referencia de compactación',['sin_referencia','proctor','relativa']),
+            $id('proctor_id','ID resultado Proctor'),$id('dmin_id','ID resultado densidad mínima'),$id('dmax_id','ID resultado densidad máxima')],
+            'punto'=>[$t('codigo','Código del control',true,80),$t('ubicacion','Ubicación precisa (referencia física)'),
+                $t('estructura','Estructura (si difiere)',false),$t('capa','Capa (si difiere)',false),
+                $t('sector','Sector (si difiere)',false),$t('kilometraje','Kilometraje / progresiva',false,80),
+                $t('lado','Eje / lado',false,80),$n('profundidad_cm','Profundidad','cm',true,0,1000),
+                $n('espesor_cm','Espesor de capa','cm',false,0,1000),$t('hora','Hora (HH:MM)',false,5),
+                $id('proctor_id','Proctor distinto (opcional)'),$id('dmin_id','Mínima distinta (opcional)'),$id('dmax_id','Máxima distinta (opcional)'),
+                $t('observaciones','Observaciones',false,500)],
+            'S14'=>[$s('modo','Modo registrado por equipo',['transmision_directa','retrodispersion']),$n('duracion_s','Tiempo de lectura','s',true,1,3600),
+                $n('dch','Densidad húmeda informada por equipo','kg/m³',true,1,4000),
+                $s('base_humedad','Unidad de humedad informada',['porcentaje_masa_seca','kg_m3_agua']),
+                $n('humedad','Humedad (valor según unidad seleccionada)','',true,0,4000),
+                $n('dcs_equipo','Densidad seca informada por equipo','kg/m³',false,1,4000),
+                $t('registro_equipo','Identificador de lectura / registro original'),
+                $t('verificacion','Referencia de verificación del equipo y correcciones aplicadas')],
+            'S15'=>[$s('cono','Cono utilizado',['convencional']),$s('sobretamano','Material sin sobretamaño que requiera corrección',['confirmado','no_confirmado']),
+                $n('arena_inicial_g','Conjunto + arena inicial','g',true,1),$n('arena_final_g','Conjunto + arena final','g'),
+                $n('arena_cono_g','Masa calibrada arena cono basal','g'),$n('densidad_arena_g_cm3','Densidad calibrada arena','g/cm³',true,.1,4),
+                $n('suelo_humedo_g','Masa neta suelo húmedo extraído','g',true,1),
+                $n('humeda_g','Recipiente + muestra húmeda','g'),$n('seca_g','Recipiente + muestra seca','g'),$n('tara_g','Tara recipiente','g'),
+                $t('arena_lote','Lote arena y referencia de calibración'),$t('capsula','Identificación recipiente')]];
+    }
+    public static function fieldBatch(string $method,array $common,array $rows):array {
+        $schema=self::fieldSchema();
+        if(!in_array($method,['S14','S15'],true)||!array_is_list($rows)||count($rows)<1||count($rows)>60)
+            throw new InvalidArgumentException('Método o cantidad de controles inválidos (1–60)');
+        $c=self::fields($schema['comunes'],$common);
+        foreach(['ot_id','material_id','proctor_id','dmin_id','dmax_id'] as $key)if($c[$key]!==null&&floor($c[$key])!==$c[$key])throw new InvalidArgumentException('ID entero requerido: '.$key);
+        $date=\DateTimeImmutable::createFromFormat('!Y-m-d',$c['fecha']);
+        if(!$date||$date->format('Y-m-d')!==$c['fecha'])throw new InvalidArgumentException('Fecha inválida');
+        $out=[];$seen=[];
+        foreach($rows as $i=>$row){
+            if(!is_array($row)||!is_array($row['punto']??null)||!is_array($row['mediciones']??null))throw new InvalidArgumentException('Control inválido');
+            $p=self::fields($schema['punto'],$row['punto']);$m=self::fields($schema[$method],$row['mediciones']);
+            foreach(['proctor_id','dmin_id','dmax_id'] as $key){$p[$key]=$p[$key]??$c[$key];if($p[$key]!==null&&floor($p[$key])!==$p[$key])throw new InvalidArgumentException('ID entero requerido');}
+            foreach(['estructura','capa','sector'] as $key)$p[$key]=$p[$key]??$c[$key];
+            foreach(['codigo','ubicacion','estructura','capa','sector'] as $key)if(trim($p[$key])==='')throw new InvalidArgumentException('Completa '.$key);
+            $key=mb_strtolower($p['codigo']);if(isset($seen[$key]))throw new InvalidArgumentException('Código de control repetido');$seen[$key]=true;
+            if($p['hora']!==null&&!preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/D',$p['hora']))throw new InvalidArgumentException('Hora inválida');
+            $ref=$c['referencia'];
+            if(($ref==='sin_referencia'&&($p['proctor_id']!==null||$p['dmin_id']!==null||$p['dmax_id']!==null))||
+               ($ref==='proctor'&&($p['proctor_id']===null||$p['dmin_id']!==null||$p['dmax_id']!==null))||
+               ($ref==='relativa'&&($p['proctor_id']!==null||$p['dmin_id']===null||$p['dmax_id']===null)))
+                throw new InvalidArgumentException('Referencias incompatibles con método seleccionado');
+            $r=[];$warnings=[];
+            if($method==='S14'){
+                $wet=$m['dch'];
+                if($m['base_humedad']==='kg_m3_agua'){
+                    $dry=$wet-$m['humedad'];if($dry<=0)throw new InvalidArgumentException('Masa de agua volumétrica supera densidad húmeda');
+                    $w=100*$m['humedad']/$dry;
+                }else{$w=$m['humedad'];$dry=$wet/(1+$w/100);}
+                if($m['dcs_equipo']!==null&&abs($m['dcs_equipo']-$dry)>0.00001)$warnings[]='Densidad seca informada por equipo difiere del cálculo; revisar unidades, redondeo y correcciones.';
+                $warnings[]='Lecturas instrumentales declaradas: verificar registro original y correcciones. No calibra ni opera el equipo.';
+            }else{
+                if($m['sobretamano']!=='confirmado')throw new InvalidArgumentException('Piloto cono convencional sin corrección por sobretamaño');
+                $sand=$m['arena_inicial_g']-$m['arena_final_g']-$m['arena_cono_g'];
+                $dryNet=$m['seca_g']-$m['tara_g'];$water=$m['humeda_g']-$m['seca_g'];
+                if($sand<=0||$dryNet<=0||$water<0||$m['humeda_g']-$m['tara_g']>$m['suelo_humedo_g'])throw new InvalidArgumentException('Masas incoherentes de arena o humedad');
+                $vol=$sand/$m['densidad_arena_g_cm3'];$w=100*$water/$dryNet;
+                $wet=1000*$m['suelo_humedo_g']/$vol;$dry=$wet/(1+$w/100);
+                $r=['arena_perforacion_g'=>$sand,'volumen_perforacion_cm3'=>$vol];
+            }
+            if(!is_finite($dry)||!is_finite($w)||$w>200||$dry<=0||$wet>4000)throw new InvalidArgumentException('Densidad o humedad fuera del alcance piloto; revisar unidades');
+            $r+=['dch_kg_m3'=>$wet,'humedad_pct'=>$w,'dcs_kg_m3'=>$dry,'compactacion_pct'=>null,'densidad_relativa_pct'=>null];
+            $out[]=['version_payload'=>2,'definicion_id'=>$method.'-campo-piloto-v1','version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,
+                'referencia_consultada'=>$method==='S14'?'MC-V8 8.502.1/8.502.2 (referencia histórica; edición aplicable pendiente)':'MC-V8 8.102.9 histórico, cono convencional sin sobretamaño',
+                'alcance'=>'piloto_no_validado','contexto'=>['comunes'=>$c,'punto'=>$p],'mediciones'=>$m,'resultados'=>$r,'avisos'=>$warnings];
+        }
+        return $out;
+    }
+
     private static function fields(array $definition,array $values): array {
         $known=array_column($definition,'key');
         if(array_diff(array_keys($values),$known)) throw new InvalidArgumentException('Campos desconocidos');
