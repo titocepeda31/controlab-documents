@@ -222,6 +222,60 @@ final class TechnicalForm {
         return ['resultados'=>$result,'determinaciones'=>$points,'avisos'=>$warnings,'requiere_repeticion'=>$repeat]+$derived;
     }
 
+
+    /** Perfil experimental chileno: no equivale a certificación ASTM/AASHTO. */
+    public static function classify(array $curve,float $ll,float $lp): array {
+        if(!is_finite($ll)||!is_finite($lp)||$lp<0||$ll<$lp||$ll>200)throw new InvalidArgumentException('Límites inconsistentes o fuera del alcance piloto');
+        $p=[];foreach($curve as $r){
+            $d=$r['tamiz_mm']??null;$v=$r['pasa_pct']??null;
+            if(!is_numeric($d)||!is_numeric($v)||!is_finite((float)$d)||!is_finite((float)$v)||(float)$d<=0||(float)$v<0||(float)$v>100)throw new InvalidArgumentException('Curva inválida');
+            $k=(string)(float)$d;if(isset($p[$k]))throw new InvalidArgumentException('Tamiz duplicado');$p[$k]=(float)$v;
+        }
+        uksort($p,static fn($a,$b)=>(float)$a<=>(float)$b);
+        $previous=-1;foreach($p as $v){if($v<$previous-1e-8)throw new InvalidArgumentException('Curva no monótona');$previous=$v;}
+        foreach(['5','2','0.5','0.08'] as $k)if(!isset($p[$k]))throw new InvalidArgumentException('Falta tamiz '.$k);
+        $f=$p['0.08'];$gravel=100-$p['5'];$sand=$p['5']-$f;$ip=round($ll-$lp,1,PHP_ROUND_HALF_UP);
+        $aLine=.73*($ll-20);$fine=$ip<4||$ip<$aLine?($ll<50?'ML':'MH'):($ll<50?($ip<=7?'CL-ML':'CL'):'CH');
+        $diameter=static function(float $target) use($p): ?float {
+            $last=null;foreach($p as $size=>$pass){$size=(float)$size;
+                if(abs($pass-$target)<1e-8)return $size;
+                if($last!==null&&$last[1]<$target&&$pass>$target)
+                    return exp(log($last[0])+($target-$last[1])/($pass-$last[1])*(log($size)-log($last[0])));
+                $last=[$size,$pass];
+            }return null;
+        };
+        $d10=$diameter(10);$d30=$diameter(30);$d60=$diameter(60);$cu=null;$cc=null;$uscs=null;$alerts=[];
+        if($d10!==null&&$d30!==null&&$d60!==null){$cu=$d60/$d10;$cc=$d30**2/($d10*$d60);}
+        if($f>=50)$uscs=$fine;
+        else {
+            $prefix=$gravel>=$sand?'G':'S';$suffix=str_contains($fine,'-')?'CM':($fine[0]==='C'?'C':'M');
+            $withFines=$suffix==='CM'?$prefix.'C-'.$prefix.'M':$prefix.$suffix;
+            if($f>12)$uscs=$withFines;
+            elseif($cu===null||$cc===null)$alerts[]='USCS pendiente: D10, D30 o D60 fuera del rango medido; no extrapolar.';
+            else {
+                $clean=$prefix.(($cu>=($prefix==='G'?4:6)&&$cc>=1&&$cc<=3)?'W':'P');
+                if($f<5)$uscs=$clean;
+                elseif($suffix==='CM')$alerts[]='USCS pendiente: combinación de gradación y finos CL-ML requiere revisión.';
+                else $uscs=$clean.'-'.$withFines;
+            }
+        }
+        // M145: redondear entradas a enteros para clasificación de grupo.
+        $F=(int)round($f);$P10=(int)round($p['2']);$P40=(int)round($p['0.5']);$L=(int)round($ll);$I=(int)round($ip);
+        if($F<=15&&$P10<=50&&$P40<=30&&$I<=6)$group='A-1-a';
+        elseif($F<=25&&$P40<=50&&$I<=6)$group='A-1-b';
+        // A-3 requiere no plasticidad documentada; no inferirla de IP numérico cero.
+        elseif($F<=10&&$P40>=51&&$I===0){$group=null;$alerts[]='AASHTO pendiente: confirmar estado no plástico para distinguir A-3.';}
+        elseif($F<=35)$group='A-2-'.($I<=10?($L<=40?4:5):($L<=40?6:7));
+        else $group=$I<=10?($L<=40?'A-4':'A-5'):($L<=40?'A-6':($I<=$L-30?'A-7-5':'A-7-6'));
+        $gi=null;if($group!==null){
+            $t1=max(0,$F-35)*(.2+.005*($L-40));$t2=.01*max(0,$F-15)*max(0,$I-10);
+            $gi=(int)round(max(0,in_array($group,['A-2-6','A-2-7'],true)?$t2:$t1+$t2));
+        }
+        return ['perfil'=>'CL-MOP-tamices-nominales-piloto-v1','alcance'=>'estimacion_no_normativa_suelo_mineral',
+            'uscs'=>$uscs,'aashto'=>$group,'indice_grupo'=>$gi,'ll'=>$ll,'lp'=>$lp,'ip'=>$ip,'grava_pct'=>$gravel,'arena_pct'=>$sand,'finos_pct'=>$f,
+            'd10_mm'=>$d10,'d30_mm'=>$d30,'d60_mm'=>$d60,'cu'=>$cu,'cc'=>$cc,'avisos'=>$alerts];
+    }
+
     private static function fields(array $definition,array $values): array {
         $known=array_column($definition,'key');
         if(array_diff(array_keys($values),$known)) throw new InvalidArgumentException('Campos desconocidos');

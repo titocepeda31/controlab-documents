@@ -102,8 +102,26 @@ $('save').onclick=async()=>{if(busy||saved||!$('capture').reportValidity())retur
  }catch(e){notice(e.message+' — reintenta con los mismos datos o inicia un nuevo registro si comprobaste que no se guardó.');}finally{lock(false);}
 };
 $('reset').onclick=()=>{if(uuid&&!saved&&!confirm('Si el intento anterior se guardó, iniciar otro registro puede duplicarlo. ¿Continuar?'))return;uuid=null;saved=false;frozen(false);render();lock(false);notice('Nuevo registro.');};
+let classSample=null;
+$('classSample').oninput=()=>{classSample=null;$('classChoices').replaceChildren();$('classRun').disabled=true;$('classOutput').replaceChildren();};
+$('classLoad').onclick=async()=>{const sample=$('classSample').value;classSample=null;$('classRun').disabled=true;$('classChoices').replaceChildren();$('classOutput').replaceChildren();
+ try{const v=await api('/ensayos-tecnicos/clasificar',{muestra_id:sample});if(sample!==$('classSample').value)return;classSample=sample;
+ for(const [code,name] of [['S01','Granulometría'],['S03','Límite líquido'],['S04','Límite plástico']]){
+  const label=el('label','form-label d-block',name);const sel=el('select','form-select mb-2');sel.dataset.code=code;
+  const initial=el('option','','Seleccionar resultado');initial.value='';sel.append(initial);
+  for(const r of v.candidatos.filter(x=>x.ensayo_codigo===code)){const o=el('option','','Resultado '+r.id+' · versión '+r.version+' · '+r.fecha);o.value=r.id;sel.append(o);}label.append(sel);$('classChoices').append(label);
+ }$('classRun').disabled=false;
+ }catch(e){$('classOutput').textContent=e.message;}
+};
+$('classRun').onclick=async()=>{if(classSample!==$('classSample').value||!classSample)return;const ids=Object.fromEntries([...$('classChoices').querySelectorAll('select')].map(s=>[s.dataset.code,s.value]));
+ try{const v=await api('/ensayos-tecnicos/clasificar',{muestra_id:classSample,resultados:ids,mineral_confirmado:$('classMineral').checked});
+ $('classOutput').replaceChildren(el('h3','','Estimación preliminar'),el('p','','USCS: '+(v.uscs??'Pendiente')),el('p','','AASHTO: '+(v.aashto??'Pendiente')+(v.indice_grupo===null?'':' ('+v.indice_grupo+')')),el('p','','IP: '+v.ip+' puntos; finos: '+v.finos_pct+' %'));
+ for(const w of v.avisos)$('classOutput').append(el('p','alert alert-warning',w));
+ $('classOutput').append(el('p','small text-secondary',v.perfil+' — fuentes: '+Object.entries(v.fuentes).map(([k,r])=>k+' #'+r.resultado_id+' v'+r.version).join(', ')));
+ }catch(e){$('classOutput').textContent=e.message;}
+};
 (async()=>{try{const s=await api('/session',{});if(!s.autenticado||s.rol!=='administrador')throw Error('Acceso de administrador de pruebas requerido');csrf=s.csrf;
  const v=await api('/ensayos-tecnicos/definiciones');defs=v.definiciones;for(const d of defs){const o=el('option','',d.nombre);o.value=d.id;$('definition').append(o);}
- $('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();
+ $('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();
  }catch(e){notice(e.message+' — ingresa desde el sistema existente.');}})();
 })();

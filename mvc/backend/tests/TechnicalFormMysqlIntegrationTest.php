@@ -53,4 +53,11 @@ foreach([[TechnicalForm::LL,'S03',true,'10000000-0000-4000-8000-000000000004','l
     $data=json_decode($db->reportCrypto()->decryptBytes($saved['id'],$row['datos'],'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
     verify(abs($data['resultados'][$key]-$expected)<=.1,'resultado Atterberg recuperado');
 }
+$ids=['S01'=>$g['id']];
+foreach(['S03','S04'] as $code){$q=$p->prepare('SELECT r.id FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id WHERE e.ensayo_codigo=?');$q->execute([$code]);$ids[$code]=(int)$q->fetchColumn();}
+$class=$model->classifySample(1,$ids);
+verify($class['aashto']==='A-2-6'&&$class['uscs']===null&&abs($class['ip']-19.5)<.11,'clasificación y D10 no medido');
+verify($class['fuentes']['S01']['resultado_id']===$g['id'],'referencia de versión');
+try{$model->classifySample(999,$ids);throw new LogicException('Otra muestra aceptada');}catch(InvalidArgumentException){}
+try{$model->classifySample(1,['S01'=>$ids['S03'],'S03'=>$ids['S03'],'S04'=>$ids['S04']]);throw new LogicException('Tipo incorrecto aceptado');}catch(InvalidArgumentException){}
 echo "OK MariaDB: persistencia cifrada, recarga, idempotencia, conflicto y rollback\n";
