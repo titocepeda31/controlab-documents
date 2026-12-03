@@ -302,6 +302,33 @@ try{$model->archivePdf($v2['version_id']);throw new LogicException('PDF afectado
 verify(hash('sha256',$model->archivePdf($v2['version_id'],true)['pdf'])===$v2['pdf_hash'],'copia histórica conserva bytes');
 try{$model->composedReport(1,$labIds,$ids,'CI');throw new LogicException('Combinado inválido');}catch(RuntimeException $e){verify($e->getCode()===409,'bloqueo combinado');}
 try{$model->densityReport(1,$ids);throw new LogicException('Informe con fuente revocada');}catch(RuntimeException $e){verify($e->getCode()===409,'referencia revocada bloquea regeneración');}
+
+require_once __DIR__.'/../src/Models/Laboratorio.php';
+$p->exec("ALTER TABLE catalogo_servicios ADD nombre VARCHAR(180) NOT NULL DEFAULT 'CI'");
+$p->exec("INSERT INTO catalogo_servicios(id,nombre) VALUES(101,'Granulometría CI'),(102,'Densidades CI')");
+$p->exec("CREATE TABLE ot_servicios(ot_id BIGINT UNSIGNED NOT NULL,servicio_id BIGINT UNSIGNED NOT NULL,cantidad INT UNSIGNED NOT NULL,servicio_nombre VARCHAR(180),unidad VARCHAR(60),PRIMARY KEY(ot_id,servicio_id)) ENGINE=InnoDB");
+$p->exec("INSERT INTO ot_servicios VALUES(1,101,1,'Granulometría CI','ensayo'),(1,102,2,'Densidades CI','control')");
+$p->exec("INSERT INTO servicio_ensayos VALUES(101,'gran'),(102,'dens')");
+$p->exec(file_get_contents(__DIR__.'/../../database/crear_tareas_laboratorio.sql'));
+$legacyModel=new \Demo\Models\Laboratorio($db);$plan=$legacyModel->prepararTareas(1,1);
+verify(count($plan['tareas'])===3,'preparar tareas contratadas');
+$gt=(int)$plan['tareas'][0]['id'];$dt=(int)$plan['tareas'][1]['id'];$dt2=(int)$plan['tareas'][2]['id'];
+$detail=$model->reviewDetail('resultado',$g['id']);
+try{$model->operationalLink(1,$dt,$g['id'],1,$detail['hash']);throw new LogicException('Método incompatible vinculado');}catch(InvalidArgumentException){}
+$before=(int)$p->query('SELECT COUNT(*) FROM lab_ejecuciones')->fetchColumn();
+$link=$model->operationalLink(1,$gt,$g['id'],1,$detail['hash']);
+verify($model->operationalLink(1,$gt,$g['id'],1,$detail['hash'])['repetido'],'vínculo idempotente');
+$fd=$model->reviewDetail('resultado',$ids[0]);
+$model->operationalLink(1,$dt,$ids[0],1,$fd['hash']);
+try{$model->operationalLink(1,$dt2,$ids[0],1,$fd['hash']);throw new LogicException('Ejecución duplicada');}catch(RuntimeException $e){verify($e->getCode()===409,'ejecución única');}
+verify((int)$p->query('SELECT COUNT(*) FROM lab_ejecuciones')->fetchColumn()===$before,'no duplicar ensayos');
+$op=$model->operationalSummary(1);
+verify($op['conteos']['revisado_piloto']===1&&$op['conteos']['afectado']===1&&$op['conteos']['pendiente']===1&&$op['entrega_cliente']===false,'seguimiento OT por revisión y dependencia');
+verify($op['informes_archivados']===2,'familias de informes no equivalen a entrega');
+$p->exec("UPDATE ot_servicios SET cantidad=3 WHERE servicio_id=102 AND ot_id=1");
+$fd2=$model->reviewDetail('resultado',$ids[1]);
+try{$model->operationalLink(1,$dt2,$ids[1],1,$fd2['hash']);throw new LogicException('Cambios no conciliados');}catch(RuntimeException $e){verify($e->getCode()===409,'bloqueo cambio servicios');}
+
 $model->changeCompetence(1,2,'S02','revocada',null,'CI revoca');
 try{$model->requireCompetence(2,'S02');throw new LogicException('Revocación ignorada');}catch(RuntimeException $e){verify($e->getCode()===403,'revocación inmediata');}
 verify(count($model->competenceHistory(2,'S02')['historial'])===2,'historial competencia');
