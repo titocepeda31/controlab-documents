@@ -210,6 +210,19 @@ final class TechnicalFormController {
             $s->getBody()->write($file['pdf']);
             return $s->withHeader('Content-Type','application/pdf')->withHeader('Content-Disposition','attachment; filename="'.$file['nombre'].'"')->withHeader('Cache-Control','no-store, private')->withHeader('X-Content-Type-Options','nosniff');
         }
+        if(in_array($action,['operacion_resumen','operacion_vincular','operacion_preparar'],true)){
+            $ot=filter_var($a['ot_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            if($ot===false)throw new InvalidArgumentException('OT inválida');
+            if($action==='operacion_resumen')return Http::json($s,$m->operationalSummary($ot));
+            Security::requireRole('administrador');
+            if($action==='operacion_preparar'){
+                (new \Demo\Models\Laboratorio($this->db))->prepararTareas($ot,$actor);
+                return Http::json($s,$m->operationalSummary($ot));
+            }
+            $task=filter_var($a['tarea_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            if($task===false||$id===false||!is_string($a['hash']??null))throw new InvalidArgumentException('Tarea, resultado y hash requeridos');
+            return Http::json($s,$m->operationalLink($ot,$task,$id,$actor,$a['hash']));
+        }
         if($action==='crear_externa'){
             if(!is_array($a['entrada']??null))throw new InvalidArgumentException('Datos externos requeridos');
             return Http::json($s,$m->createExternalReference($actor,$a['entrada']),201);

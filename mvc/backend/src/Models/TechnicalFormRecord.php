@@ -1062,6 +1062,75 @@ final class TechnicalFormRecord {
         }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
     }
 
+
+    // Conciliation explicitly links a previously recorded execution; never creates a second test.
+    private function operationalReady():void{
+        $q=$this->db->connection()->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('lab_tareas','lab_ejecucion_ot','ot_servicios','servicio_ensayos','ot_ordenes','ot_obra_vinculos','lab_resultados','lab_ejecuciones')");
+        if((int)$q->fetchColumn()!==8)throw new RuntimeException('Preparar esquema operativo existente en copia de pruebas',409);
+        $this->reviewReady();$this->archiveReady();
+    }
+    public function operationalSummary(int $ot):array{
+        $this->operationalReady();$head=$this->reportOrder($ot);$p=$this->db->connection();
+        $plan=(new Laboratorio($this->db))->tareasOT($ot);
+        $counts=['pendiente'=>0,'registrado'=>0,'en_revision'=>0,'devuelto'=>0,'revisado_piloto'=>0,'afectado'=>0,'legado_o_inconsistente'=>0];
+        $tasks=[];
+        foreach($plan['tareas'] as $t){
+            $entry=['id'=>(int)$t['id'],'servicio'=>$t['servicio_nombre'],'grupo'=>$t['grupo'],'ordinal'=>(int)$t['ordinal'],'area'=>$t['area'],'alternativas'=>$t['alternativas'],'ejecucion_id'=>$t['ejecucion_id']===null?null:(int)$t['ejecucion_id'],'resultado_id'=>null,'estado'=>'pendiente'];
+            if($entry['ejecucion_id']!==null){
+                $q=$p->prepare('SELECT r.id,x.ot_id,x.servicio_id FROM lab_resultados r LEFT JOIN lab_ejecucion_ot x ON x.ejecucion_id=r.ejecucion_id WHERE r.ejecucion_id=? ORDER BY r.version DESC LIMIT 1');$q->execute([$entry['ejecucion_id']]);$row=$q->fetch();
+                $entry['estado']='legado_o_inconsistente';
+                if($row){$entry['resultado_id']=(int)$row['id'];
+                    if((int)$row['ot_id']===$ot&&(int)$row['servicio_id']===(int)$t['servicio_id']){
+                        try{$r=$this->reviewRecord('resultado',$entry['resultado_id']);
+                            $entry['metodo']=$r['registro']['ensayo_codigo'];$entry['version']=(int)$r['registro']['version'];
+                            if($r['registro']['estado']!=='borrador'||!in_array($entry['metodo'],explode(',',$t['alternativas']),true))$entry['estado']='legado_o_inconsistente';
+                            elseif($r['revision']==='aprobado_piloto')$entry['estado']=$this->dependencyStatus($r,false)['estado']==='vigente'?'revisado_piloto':'afectado';
+                            else $entry['estado']=match($r['revision']){'solicitado'=>'en_revision','devuelto'=>'devuelto',default=>'registrado'};
+                        }catch(InvalidArgumentException $e){$entry['motivo']=$e->getMessage();}
+                        catch(RuntimeException $e){if($e->getCode()!==409)throw $e;$entry['estado']='afectado';$entry['motivo']=$e->getMessage();}
+                    }
+                }
+            }
+            $counts[$entry['estado']]++;$tasks[]=$entry;
+        }
+        $q=$p->prepare('SELECT servicio_id,servicio_nombre,unidad,cantidad FROM ot_servicios WHERE ot_id=? ORDER BY servicio_id');$q->execute([$ot]);$services=$q->fetchAll();
+        $q=$p->prepare('SELECT COUNT(*) FROM lab_informes_piloto WHERE ot_id=?');$q->execute([$ot]);$files=(int)$q->fetchColumn();
+        return ['encabezado'=>$head,'servicios'=>$services,'tareas'=>$tasks,'conteos'=>$counts,'avisos'=>$plan['avisos'],'cambio'=>$plan['cambio'],'por_preparar'=>$plan['por_preparar'],'informes_archivados'=>$files,'emision_oficial'=>false,'entrega_cliente'=>false];
+    }
+    public function operationalLink(int $ot,int $taskId,int $resultId,int $actor,string $expected):array{
+        $this->operationalReady();$p=$this->db->connection();$p->beginTransaction();
+        try{
+            $u=$this->technicalUser($actor,true);
+            if((int)$u['activo']!==1||$u['rol']!=='administrador')throw new RuntimeException('Solo administrador puede conciliar tareas piloto',403);
+            $header=$this->reportOrder($ot,true);
+            $q=$p->prepare('SELECT * FROM lab_tareas WHERE id=? AND ot_id=? FOR UPDATE');$q->execute([$taskId,$ot]);$task=$q->fetch();if(!$task)throw new InvalidArgumentException('Tarea ajena a OT');
+            $r=$this->reviewRecord('resultado',$resultId,true);$reg=$r['registro'];$code=$reg['ensayo_codigo'];$exec=(int)$reg['ejecucion_id'];
+            if($reg['estado']!=='borrador'||!hash_equals($r['hash'],$expected))throw new RuntimeException('Resultado no vigente o hash cambió',409);
+            $q=$p->prepare('SELECT MAX(version) FROM lab_resultados WHERE ejecucion_id=?');$q->execute([$exec]);if((int)$q->fetchColumn()!==(int)$reg['version'])throw new RuntimeException('Selecciona última versión',409);
+            if(!in_array($code,explode(',',$task['alternativas']),true))throw new InvalidArgumentException('Método incompatible con tarea');
+            if($reg['punto_id']!==null&&$reg['muestra_id']===null){
+                $q=$p->prepare('SELECT p.ot_id,m.obra_id FROM lab_puntos_control p JOIN lab_materiales m ON m.id=p.material_id WHERE p.id=? FOR UPDATE');$q->execute([$reg['punto_id']]);$subject=$q->fetch();
+                if(!$subject||(int)$subject['ot_id']!==$ot||$task['area']!=='terreno'||(int)($r['contenido']['contexto']['comunes']['ot_id']??0)!==$ot)throw new InvalidArgumentException('Control no corresponde a OT/tarea');
+            }elseif($reg['muestra_id']!==null&&$reg['punto_id']===null){
+                $q=$p->prepare('SELECT m.obra_id FROM lab_muestras s JOIN lab_materiales m ON m.id=s.material_id WHERE s.id=? FOR UPDATE');$q->execute([$reg['muestra_id']]);$subject=$q->fetch();
+                if($task['area']!=='laboratorio')throw new InvalidArgumentException('Muestra no corresponde a tarea de terreno');
+            }else throw new InvalidArgumentException('Sujeto técnico inválido');
+            if(!$subject||(int)$subject['obra_id']!==$header['obra_id'])throw new InvalidArgumentException('Resultado de otra obra');
+            $status=(new Laboratorio($this->db))->tareasOT($ot);
+            if($status['cambio']||in_array((int)$task['servicio_id'],$status['bloqueados'],true))throw new RuntimeException('Conciliar cambios de servicios o vínculos legados primero',409);
+            $q=$p->prepare('SELECT ot_id,servicio_id FROM lab_ejecucion_ot WHERE ejecucion_id=? FOR UPDATE');$q->execute([$exec]);$existing=$q->fetch();
+            if($task['ejecucion_id']!==null){
+                if((int)$task['ejecucion_id']===$exec&&$existing&&(int)$existing['ot_id']===$ot&&(int)$existing['servicio_id']===(int)$task['servicio_id']){$p->commit();return ['tarea_id'=>$taskId,'ejecucion_id'=>$exec,'repetido'=>true];}
+                throw new RuntimeException('Tarea ya vinculada',409);
+            }
+            if($existing)throw new RuntimeException('Ejecución ya vinculada a un servicio',409);
+            $q=$p->prepare('SELECT id FROM lab_tareas WHERE ejecucion_id=? FOR UPDATE');$q->execute([$exec]);if($q->fetchColumn())throw new RuntimeException('Ejecución ya utilizada',409);
+            $q=$p->prepare('INSERT INTO lab_ejecucion_ot(ejecucion_id,ot_id,servicio_id,servicio_nombre) VALUES(?,?,?,?)');$q->execute([$exec,$ot,$task['servicio_id'],$task['servicio_nombre']]);
+            $q=$p->prepare('UPDATE lab_tareas SET ejecucion_id=? WHERE id=? AND ejecucion_id IS NULL');$q->execute([$exec,$taskId]);if($q->rowCount()!==1)throw new RuntimeException('Conflicto de tarea',409);
+            $p->commit();return ['tarea_id'=>$taskId,'ejecucion_id'=>$exec,'repetido'=>false];
+        }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
+    }
+
     public function save(int $sample,string $date,string $uuid,int $actor,string $definition,array $input): array {
         $payload=TechnicalForm::calculate($definition,$input);
         if($definition===TechnicalForm::CBR){
