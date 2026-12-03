@@ -274,6 +274,10 @@ foreach($extraMap as $scope=>$type){
 }
 verify(count(array_filter($model->extraReportCandidates(1,'resultado')['registros'],fn($v)=>$v['elegible']))===6,'candidatos extra');
 verify(count(array_filter($model->extraReportCandidates(1,'exploracion')['registros'],fn($v)=>$v['elegible']))===1,'candidato exploración');
+require_once __DIR__.'/../src/Core/PilotReportPdf.php';
+$pdf=\Demo\Core\PilotReportPdf::render($typed);
+verify(str_starts_with($pdf,'%PDF-1.4')&&str_ends_with($pdf,"%%EOF\n"),'PDF servidor combinado');
+verify(strlen($pdf)>5000,'PDF no vacío');
 $model->revokePilotReference('externo',$nr['id'],2,'CI revoca informe');
 try{$model->composedReport(1,$labIds,$ids,'CI');throw new LogicException('Combinado inválido');}catch(RuntimeException $e){verify($e->getCode()===409,'bloqueo combinado');}
 try{$model->densityReport(1,$ids);throw new LogicException('Informe con fuente revocada');}catch(RuntimeException $e){verify($e->getCode()===409,'referencia revocada bloquea regeneración');}

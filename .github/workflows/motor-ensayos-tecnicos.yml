@@ -1,7 +1,7 @@
 name: Motor de ensayos técnicos
 on:
   push:
-    branches: [feature/motor-ensayos-tecnicos, feature/granulometria, feature/limites-atterberg, feature/clasificacion-suelos, feature/proctor-densidades, feature/cbr, feature/densidades-terreno, feature/estratigrafia, feature/absorcion-infiltracion, feature/controles-complementarios, feature/revision-tecnica, feature/referencias-terreno, feature/referencias-externas, feature/competencias-tecnicas, feature/dependencias-correcciones, feature/informes-densidad, feature/informes-compuestos, feature/catalogo-informes, feature/graficos-informes]
+    branches: [feature/motor-ensayos-tecnicos, feature/granulometria, feature/limites-atterberg, feature/clasificacion-suelos, feature/proctor-densidades, feature/cbr, feature/densidades-terreno, feature/estratigrafia, feature/absorcion-infiltracion, feature/controles-complementarios, feature/revision-tecnica, feature/referencias-terreno, feature/referencias-externas, feature/competencias-tecnicas, feature/dependencias-correcciones, feature/informes-densidad, feature/informes-compuestos, feature/catalogo-informes, feature/graficos-informes, feature/pdf-servidor]
   pull_request:
     paths:
       - 'mvc/backend/**'
@@ -36,6 +36,47 @@ jobs:
           php mvc/backend/tests/ComplementariosTest.php
           php mvc/backend/tests/LaboratorioTest.php
           node --check mvc/frontend/ensayos-tecnicos.js
+          php -l mvc/backend/src/Core/PilotReportPdf.php
+          bash -n scripts/cpanel_mvc_deploy.sh
+          php mvc/backend/tests/PilotReportPdfTest.php /tmp/controlab-pdf-ci.pdf
+          if ! command -v pdfinfo >/dev/null || ! command -v pdftotext >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y poppler-utils; fi
+          pdfinfo /tmp/controlab-pdf-ci.pdf | grep -E '^Pages:[[:space:]]+3
+
+  persistencia_mysql:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: test_password
+          MARIADB_DATABASE: controlab_technical_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar PDO
+        run: |
+          if ! php -m | grep -iq '^pdo_mysql$'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y php-mysql
+          fi
+      - name: Persistencia real del motor
+        env:
+          TEST_DB_HOST: 127.0.0.1
+          TEST_DB_NAME: controlab_technical_test
+          TEST_DB_USER: root
+          TEST_DB_PASS: test_password
+        run: php mvc/backend/tests/TechnicalFormMysqlIntegrationTest.php
+
+          pdftotext -layout /tmp/controlab-pdf-ci.pdf /tmp/controlab-pdf-ci.txt
+          test "$(grep -c 'FIN DEL INFORME PRELIMINAR' /tmp/controlab-pdf-ci.txt)" = 1
+          grep -q 'C-14' /tmp/controlab-pdf-ci.txt
+          grep -q 'NO VÁLIDO' /tmp/controlab-pdf-ci.txt
 
   persistencia_mysql:
     runs-on: ubuntu-latest

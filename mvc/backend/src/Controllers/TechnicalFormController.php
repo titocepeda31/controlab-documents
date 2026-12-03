@@ -163,7 +163,7 @@ final class TechnicalFormController {
             if(!is_array($a['resultados']??null))throw new InvalidArgumentException('Selecciona resultados');
             return Http::json($s,$m->densityReport($ot,$a['resultados']));
         }
-        if(in_array($action,['informe_laboratorio_candidatos','informe_compuesto_previo','informe_extra_candidatos'],true)){
+        if(in_array($action,['informe_laboratorio_candidatos','informe_compuesto_previo','informe_extra_candidatos','informe_compuesto_pdf'],true)){
             $ot=filter_var($a['ot_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
             if($ot===false)throw new InvalidArgumentException('OT inválida');
             if($action==='informe_extra_candidatos'){
@@ -179,7 +179,13 @@ final class TechnicalFormController {
             if(!is_array($a['laboratorio']??null)||!is_array($a['terreno']??null)||!is_string($a['justificacion']??''))throw new InvalidArgumentException('Selección inválida');
             $extra=$a['complementarios']??[];$explorations=$a['exploraciones']??[];$type=$a['tipo_informe']??'libre';
             if(!is_array($extra)||!is_array($explorations)||!is_string($type))throw new InvalidArgumentException('Selección de tipo o registros inválida');
-            return Http::json($s,$m->composedReport($ot,$a['laboratorio'],$a['terreno'],$a['justificacion']??'',$extra,$explorations,$type));
+            $report=$m->composedReport($ot,$a['laboratorio'],$a['terreno'],$a['justificacion']??'',$extra,$explorations,$type);
+            if($action==='informe_compuesto_pdf'){
+                $pdf=\Demo\Core\PilotReportPdf::render($report);
+                $s->getBody()->write($pdf);
+                return $s->withHeader('Content-Type','application/pdf')->withHeader('Content-Disposition','attachment; filename="controlab-piloto-ot-'.$ot.'.pdf"')->withHeader('Cache-Control','no-store, private')->withHeader('X-Content-Type-Options','nosniff');
+            }
+            return Http::json($s,$report);
         }
         if($action==='crear_externa'){
             if(!is_array($a['entrada']??null))throw new InvalidArgumentException('Datos externos requeridos');
