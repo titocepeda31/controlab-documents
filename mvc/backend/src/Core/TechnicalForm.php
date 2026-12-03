@@ -739,6 +739,146 @@ final class TechnicalForm {
                 'No observar napa hasta el fondo no demuestra ausencia de agua a mayor profundidad o en otra fecha.']];
     }
 
+
+
+    public static function complementSchema():array {
+        $n=static fn($k,$l,$u='',$req=true,$min=0,$max=1000000)=>['key'=>$k,'label'=>$l,'type'=>'decimal','unit'=>$u,'required'=>$req,'min'=>$min,'max'=>$max];
+        $t=static fn($k,$l,$req=true,$max=180)=>['key'=>$k,'label'=>$l,'type'=>'text','required'=>$req,'max_length'=>$max];
+        $s=static fn($k,$l,$opts)=>['key'=>$k,'label'=>$l,'type'=>'select','options'=>$opts,'required'=>true];
+        $common=[$n('ot_id','ID OT','',false,1,9007199254740991),$n('material_id','ID material','',false,1,9007199254740991),
+            $t('codigo','Código control',true,80),$t('fecha','Fecha AAAA-MM-DD',true,10),$t('ubicacion','Ubicación'),$t('sector','Sector / tramo'),$t('estructura','Estructura'),$t('capa','Capa / horizonte'),
+            $t('kilometraje','Kilometraje',false),$t('lado','Lado / eje',false),$n('profundidad_cm','Profundidad inicial','cm'),$t('ejecutor','Ejecutor'),$t('equipo','Equipo utilizado'),
+            $t('calibracion','Referencia calibración / verificación'),$t('procedimiento','Método y versión declarados'),$t('observaciones','Observaciones',false,500)];
+        $def=static fn($fields,$rows,$label,$min,$max)=>['campos'=>array_merge($common,$fields),'tablas'=>[['key'=>'lecturas','label'=>$label,'min_rows'=>$min,'max_rows'=>$max,'campos'=>$rows]]];
+        return [
+            'S18'=>$def([$n('masa_kg','Masa martillo','kg',true,.01,100),$n('caida_mm','Altura caída','mm',true,1,2000),$n('cono_mm','Diámetro cono','mm',true,1,100),$n('angulo','Ángulo cono','°',true,1,180),$s('sentido','Lectura aumenta con penetración',['creciente','decreciente']),$t('termino','Motivo término (incluye rechazo si ocurrió)')],
+                [$n('golpes','Golpes acumulados','',true,0,100000),$n('lectura_mm','Lectura original','mm',true,0,10000)],'Lecturas de cono dinámico (comenzar con 0 golpes)',2,200),
+            'S36'=>$def([$t('tipo','Tipo y modelo de penetrómetro'),$t('unidad','Unidad indicada por el instrumento',true,40),$t('escala','Escala / rango'),$t('condicion','Condición del suelo y superficie')],
+                [$t('punto','Identificación lectura',true,80),$n('profundidad_cm','Profundidad','cm'),$n('lectura','Lectura instrumental'),$t('nota','Observación',false)],'Lecturas declaradas del penetrómetro',1,100),
+            'S37'=>$def([$s('tipo','Tipo de medición',['testigo_asfaltico','capa_en_terreno','otro']),$t('muestra','Identificación testigo o punto'),$s('estado','Condición de medición',['apta_declarada','deteriorada','no_evaluada']),$t('criterio','Especificación de espesor / referencia',false)],
+                [$t('capa','Identificación capa',true,80),$n('m1_mm','Medición 1','mm',true,.01,10000),$n('m2_mm','Medición 2','mm',true,.01,10000),$n('m3_mm','Medición 3','mm',true,.01,10000),$n('m4_mm','Medición 4','mm',true,.01,10000),$n('nominal_mm','Espesor nominal (opcional)','mm',false,.01,10000)],'Cuatro mediciones por capa (testigo: posiciones a 90°)',1,40),
+            'S38'=>$def([$t('filtro','Identificación material filtro'),$t('protegido','Identificación suelo/material protegido'),$t('fuentes','Informes y versiones de antecedentes'),$t('criterio','Documento, cláusula y criterio aplicable')],
+                [$t('parametro','Parámetro / relación evaluada'),$n('valor','Valor medido o informado','',false),$t('unidad','Unidad',false,40),$t('limite','Límite o condición textual'),$t('fuente','Fuente de lectura'),$s('estado','Observación declarada',['pendiente','satisface_declarado','no_satisface_declarado','no_aplica']),$t('nota','Justificación / observación',false,500)],'Criterios declarados de filtro; sin conformidad automática',1,60)
+        ];
+    }
+    public static function complementResult(string $code,array $input):array{
+        $schema=self::complementSchema()[$code]??null;
+        if(!$schema||!is_array($input['campos']??null)||!is_array($input['tablas']??null)||array_diff(array_keys($input),['campos','tablas'])||array_diff(array_keys($input['tablas']),['lecturas']))throw new InvalidArgumentException('Entrada de control inválida');
+        $c=self::fields($schema['campos'],$input['campos']);$rows=$input['tablas']['lecturas']??null;$def=$schema['tablas'][0];
+        if(!is_array($rows)||!array_is_list($rows)||count($rows)<$def['min_rows']||count($rows)>$def['max_rows'])throw new InvalidArgumentException('Cantidad de lecturas inválida');
+        foreach($schema['campos'] as $field)if($field['required']&&$field['type']==='text'&&trim($c[$field['key']])==='')throw new InvalidArgumentException('Completa '.$field['label']);
+        $date=\DateTimeImmutable::createFromFormat('!Y-m-d',$c['fecha']);if(!$date||$date->format('Y-m-d')!==$c['fecha'])throw new InvalidArgumentException('Fecha inválida');
+        foreach(['ot_id','material_id'] as $k)if($c[$k]!==null&&floor($c[$k])!==$c[$k])throw new InvalidArgumentException('ID entero requerido');
+        $raw=[];foreach($rows as $r){if(!is_array($r))throw new InvalidArgumentException('Lectura inválida');$v=self::fields($def['campos'],$r);foreach($def['campos'] as $field)if($field['required']&&$field['type']==='text'&&trim($v[$field['key']])==='')throw new InvalidArgumentException('Completa '.$field['label']);$raw[]=$v;}
+        $series=[];$result=[];$warnings=['Piloto no validado. No emite conformidad ni recomendación de diseño.'];
+        if($code==='S18'){
+            $first=$raw[0]['lectura_mm'];$previous=null;$zero=false;$sign=$c['sentido']==='creciente'?1:-1;
+            foreach($raw as $i=>$r){
+                $g=$r['golpes'];$z=$sign*($r['lectura_mm']-$first);
+                if(floor($g)!==$g||($i===0&&$g!==0.0)||$z<0)throw new InvalidArgumentException('Golpes enteros y primera lectura con cero golpes');
+                $dn=null;
+                if($previous!==null){
+                    $dg=$g-$previous['golpes'];$dz=$z-$previous['penetracion_mm'];
+                    if($dg<=0||$dz<0)throw new InvalidArgumentException('Golpes crecientes y penetración no decreciente');
+                    $dn=$dz/$dg;if($dn===0.0)$zero=true;
+                }
+                $series[]=$previous=$r+['penetracion_mm'=>$z,'indice_mm_golpe'=>$dn];
+            }
+            $result=['penetracion_total_mm'=>$previous['penetracion_mm'],'golpes_totales'=>$previous['golpes'],'indice_global_mm_golpe'=>$previous['penetracion_mm']/$previous['golpes']];
+            if($zero)$warnings[]='Intervalos sin avance: revisar rechazo; no interpretar índice cero como soporte infinito.';
+            $warnings[]='Índices descriptivos por intervalo; no identifica estratos automáticamente ni estima CBR. Contrastar equipo y versión MOP 8.102.12.';
+        }elseif($code==='S37'){
+            $seen=[];$total=0.0;
+            foreach($raw as $r){
+                $key=mb_strtolower($r['capa']);if(isset($seen[$key]))throw new InvalidArgumentException('Capa repetida');$seen[$key]=true;
+                $avg=array_sum([$r['m1_mm'],$r['m2_mm'],$r['m3_mm'],$r['m4_mm']])/4;
+                $valid=$c['estado']==='apta_declarada';$total+=$avg;
+                $series[]=$r+['promedio_mm'=>$valid?$avg:null,'diferencia_nominal_mm'=>$valid&&$r['nominal_mm']!==null?$avg-$r['nominal_mm']:null];
+            }
+            $result=['capas_registradas'=>count($series),'suma_promedios_mm'=>$c['estado']==='apta_declarada'?$total:null];
+            $warnings[]='Promedios descriptivos, no decisión de aceptación. Verificar MC 8.302.41 edición aplicable si es testigo asfáltico; otros tipos requieren procedimiento propio.';
+        }elseif($code==='S36'){
+            $series=$raw;$result=['lecturas_registradas'=>count($raw)];
+            $warnings[]='Tipo de penetrómetro por confirmar. No convierte lectura en resistencia ni promedia magnitudes sin verificar método y unidad.';
+        }else{
+            foreach($raw as $r)if(in_array($r['estado'],['satisface_declarado','no_satisface_declarado'],true)&&trim((string)$r['nota'])==='')throw new InvalidArgumentException('Justifica evaluación declarada');
+            $series=$raw;$result=['criterios_registrados'=>count($raw),'evaluacion_automatica'=>null];
+            $warnings[]='Criterio y resultados declarados por operador; no se verifica granulometría, no se calcula cumplimiento y método del laboratorio pendiente.';
+        }
+        return ['version_payload'=>2,'definicion_id'=>$code.'-complementario-piloto-v1','version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,'alcance'=>'piloto_no_validado',
+            'referencia_consultada'=>$code==='S18'?'MC-V8 8.102.12 histórico':($code==='S37'?'MC-V8 8.302.41 histórico solo testigo asfáltico':'Procedimiento específico pendiente'),
+            'contexto'=>['comunes'=>['ot_id'=>$c['ot_id'],'material_id'=>$c['material_id'],'fecha'=>$c['fecha'],'referencia'=>'sin_referencia'],'punto'=>['codigo'=>$c['codigo'],'ubicacion'=>$c['ubicacion'],'sector'=>$c['sector'],'estructura'=>$c['estructura'],'capa'=>$c['capa'],'profundidad_cm'=>$c['profundidad_cm']]],
+            'mediciones'=>['campos'=>$c,'tablas'=>['lecturas'=>$raw]],'resultados'=>$result,'serie'=>$series,'avisos'=>$warnings];
+    }
+
+    public static function waterSchema():array {
+        $n=static fn($k,$l,$u='',$req=true,$min=0,$max=1000000)=>['key'=>$k,'label'=>$l,'type'=>'decimal','unit'=>$u,'required'=>$req,'min'=>$min,'max'=>$max];
+        $t=static fn($k,$l,$req=true,$max=180)=>['key'=>$k,'label'=>$l,'type'=>'text','required'=>$req,'max_length'=>$max];
+        $s=static fn($k,$l,$opts)=>['key'=>$k,'label'=>$l,'type'=>'select','options'=>$opts,'required'=>true];
+        $common=[$n('ot_id','ID OT','',false,1,9007199254740991),$n('material_id','ID material','',false,1,9007199254740991),$t('codigo','Código control',true,80),$t('fecha','Fecha AAAA-MM-DD',true,10),$t('ubicacion','Ubicación'),$t('sector','Sector'),$t('horizonte','Horizonte / estrato'),$n('profundidad_cm','Profundidad','cm'),$t('utm','Coordenadas UTM, huso y datum'),$t('calicata','Calicata/estrato de referencia (opcional)',false),$s('napa','Napa e influencia',['no_detectada','detectada','no_evaluada']),$t('ejecutor','Ejecutor'),$t('equipo','Instrumentos'),$t('observaciones','Observaciones',false,500)];
+        $p=array_merge($common,[$n('tmax_mm','Tamaño máximo partícula','mm',true,0,1016)]);
+        foreach(['diam_sup_1','diam_sup_2','diam_inf_1','diam_inf_2','alto_1','alto_2','alto_3','alto_centro'] as $k)$p[]=$n($k,str_replace('_',' ',$k),'mm',true,1,5000);
+        $p=array_merge($p,[$n('saturacion_h','Saturación por tiempo','h'),$n('nivel_saturacion_mm','Altura mínima mantenida','mm'),$s('estado','Estado',['medido','sin_lectura_lento','sin_lectura_rapido','incompleto']),$t('motivo','Evidencia/motivo si no medido',false,500)]);
+        $a=array_merge($common,[$n('largo_mm','Largo','mm',true,1),$n('ancho_mm','Ancho','mm',true,1),$n('alto_mm','Profundidad cavidad','mm',true,1),$t('preparacion','Preparación y acondicionamiento'),$n('indice_pozo','Índice pozo declarado','L/m²/día',false),$n('indice_dren','Índice dren declarado','L/m²/día',false),$t('fuente_curva','Fuente de curva, documento y página',false,500)]);
+        return self::complementSchema()+['S17'=>['campos'=>$p,'tablas'=>[['key'=>'lecturas','label'=>'Lecturas Porchet','min_rows'=>0,'max_rows'=>100,'campos'=>[$n('tiempo_s','Tiempo acumulado','s',true,0,7200),$n('altura_mm','Nivel desde fondo','mm',true,0,5000)]]]],'S35'=>['campos'=>$a,'tablas'=>[['key'=>'lecturas','label'=>'Descenso de 25 mm por repetición','min_rows'=>1,'max_rows'=>60,'campos'=>[$n('inicio_mm','Nivel inicial','mm'),$n('fin_mm','Nivel final','mm'),$n('tiempo_s','Tiempo transcurrido','s',true,.001,86400)]]]]];
+    }
+    public static function waterResult(string $code,array $input):array {
+        if(isset(self::complementSchema()[$code]))return self::complementResult($code,$input);
+        $schema=self::waterSchema()[$code]??null;
+        if(!$schema||!is_array($input['campos']??null)||!is_array($input['tablas']??null)||array_diff(array_keys($input),['campos','tablas'])||array_diff(array_keys($input['tablas']),['lecturas']))throw new InvalidArgumentException('Entrada hidráulica inválida');
+        $c=self::fields($schema['campos'],$input['campos']);$rows=$input['tablas']['lecturas']??null;$def=$schema['tablas'][0];
+        if(!is_array($rows)||!array_is_list($rows)||count($rows)<$def['min_rows']||count($rows)>$def['max_rows'])throw new InvalidArgumentException('Cantidad de lecturas inválida');
+        foreach(['codigo','ubicacion','sector','horizonte','utm','ejecutor','equipo'] as $k)if(trim($c[$k])==='')throw new InvalidArgumentException('Completa '.$k);
+        $date=\DateTimeImmutable::createFromFormat('!Y-m-d',$c['fecha']);if(!$date||$date->format('Y-m-d')!==$c['fecha'])throw new InvalidArgumentException('Fecha inválida');
+        foreach(['ot_id','material_id'] as $k)if($c[$k]!==null&&floor($c[$k])!==$c[$k])throw new InvalidArgumentException('ID entero requerido');
+        $readings=[];foreach($rows as $r){if(!is_array($r))throw new InvalidArgumentException('Lectura inválida');$readings[]=self::fields($def['campos'],$r);}
+        $warnings=[];$result=[];$series=[];
+        if($code==='S17'){
+            $ds=[];$hs=[];foreach(['diam_sup_1','diam_sup_2','diam_inf_1','diam_inf_2'] as $k)$ds[]=$c[$k];foreach(['alto_1','alto_2','alto_3','alto_centro'] as $k)$hs[]=$c[$k];
+            $d=array_sum($ds)/4;$H=array_sum($hs)/4;$tm=$c['tmax_mm'];
+            $minD=$tm<318?600:($tm<457?750:($tm<635?1200:1800));$minH=$tm<457?600:1.3*$tm;
+            $geometry=$d>=$minD&&$H>=$minH;
+            foreach([[$ds,$d],[$hs,$H]] as [$values,$mean])foreach($values as $value)if(abs($value-$mean)/$mean>0.05+1e-12)$geometry=false;
+            $sat=$c['saturacion_h']>=3&&$c['nivel_saturacion_mm']>=.9*$minH&&$c['nivel_saturacion_mm']<=min($hs);
+            if(!$geometry)$warnings[]='Dimensiones insuficientes o variación superior al 5%.';
+            if(!$sat)$warnings[]='Saturación por tiempo insuficiente.';
+            if($c['napa']!=='no_detectada')$warnings[]='Influencia de napa pendiente de evaluación.';
+            $prev=null;$rates=[];$stepOK=true;
+            foreach($readings as $i=>$r){
+                if($r['altura_mm']>min($hs))throw new InvalidArgumentException('Nivel de agua supera cavidad');
+                if($i===0&&$r['tiempo_s']!==0.0)throw new InvalidArgumentException('Primera lectura en t=0');
+                $k=null;if($prev!==null){
+                    $dt=$r['tiempo_s']-$prev['tiempo_s'];$dh=$prev['altura_mm']-$r['altura_mm'];
+                    if($dt<=0||$dh<0)throw new InvalidArgumentException('Tiempo creciente y nivel no ascendente requeridos');
+                    if(abs($dh-10)>1e-8&&abs($dh-20)>1e-8)$stepOK=false;
+                    $k=3600*$d/(4*$dt)*log((4*$prev['altura_mm']+$d)/(4*$r['altura_mm']+$d));$rates[]=$k;
+                }
+                $series[]=$r+['kfs_mm_h'=>$k];$prev=$r;
+            }
+            $drop=count($readings)>1?$readings[0]['altura_mm']-$prev['altura_mm']:0;
+            $initial=count($readings)>0&&$readings[0]['altura_mm']>=$minH-150&&$readings[0]['altura_mm']<=$minH-50;
+            $complete=count($rates)>0&&($drop>=100||$prev['tiempo_s']>=7200);
+            if($c['estado']!=='medido'&&trim((string)$c['motivo'])==='')throw new InvalidArgumentException('Registra motivo y evidencia del estado');
+            if(!$stepOK||!$initial||!$complete)$warnings[]='Serie fuera del perfil de lecturas piloto; revisar nivel inicial, intervalos y término.';
+            $ok=$c['estado']==='medido'&&$geometry&&$sat&&$c['napa']==='no_detectada'&&$stepOK&&$initial&&$complete&&$drop>0;
+            $result=['diametro_medio_mm'=>$d,'altura_media_mm'=>$H,'descenso_total_mm'=>$drop,'kfs_mm_h'=>$ok?array_sum($rates)/count($rates):null];
+            $warnings[]='Estimación piloto, saturación por tiempo. Estados sin lectura declarados; validar evidencias, término y método autorizado.';
+        }else{
+            $nominal=$c['largo_mm']===300.0&&$c['ancho_mm']===300.0&&$c['alto_mm']===300.0;$times=[];
+            foreach($readings as $r){if($r['inicio_mm']>$c['alto_mm']||$r['fin_mm']>=$r['inicio_mm'])throw new InvalidArgumentException('Alturas incoherentes');
+                if(abs($r['inicio_mm']-150)>1e-8||abs($r['inicio_mm']-$r['fin_mm']-25)>1e-8)$nominal=false;
+                $times[]=$r['tiempo_s'];$series[]=$r+['tiempo_min'=>$r['tiempo_s']/60];}
+            if(($c['indice_pozo']!==null||$c['indice_dren']!==null)&&trim((string)$c['fuente_curva'])==='')throw new InvalidArgumentException('Identifica fuente de curva sanitaria');
+            if(!$nominal)$warnings[]='Geometría o descenso fuera del perfil piloto; no calcular promedio para curva.';
+            if($c['napa']!=='no_detectada')$warnings[]='Revisar influencia de napa.';
+            $result=['tiempo_medio_min'=>$nominal?array_sum($times)/count($times)/60:null,'indice_pozo_declarado_l_m2_dia'=>$c['indice_pozo'],'indice_dren_declarado_l_m2_dia'=>$c['indice_dren']];
+            $warnings[]='Índices declarados por lectura de curva; no se convierten automáticamente ni se dimensiona drenaje.';
+        }
+        return ['version_payload'=>2,'definicion_id'=>$code.'-hidraulica-piloto-v1','version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,'alcance'=>'piloto_no_validado','referencia_consultada'=>$code==='S17'?'NCh3610:2020 método B, sección 7 (copia no oficial)':'DS 236/1926, guía sanitaria; curva pendiente cotejo',
+            'contexto'=>['comunes'=>['ot_id'=>$c['ot_id'],'material_id'=>$c['material_id'],'fecha'=>$c['fecha'],'referencia'=>'sin_referencia'],'punto'=>['codigo'=>$c['codigo'],'ubicacion'=>$c['ubicacion'],'sector'=>$c['sector'],'horizonte'=>$c['horizonte'],'profundidad_cm'=>$c['profundidad_cm']]],
+            'mediciones'=>['campos'=>$c,'tablas'=>['lecturas'=>$readings]],'resultados'=>$result,'serie'=>$series,'avisos'=>$warnings];
+    }
+
     private static function fields(array $definition,array $values): array {
         $known=array_column($definition,'key');
         if(array_diff(array_keys($values),$known)) throw new InvalidArgumentException('Campos desconocidos');

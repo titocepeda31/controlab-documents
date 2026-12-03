@@ -293,8 +293,51 @@ $('explorationSave').onclick=()=>expRun(true);
 $('explorationNew').onclick=()=>{if(expBusy||!confirm('Reiniciar calicata. Si hubo un intento de guardado, verifica la OT antes de duplicarla. ¿Continuar?'))return;expUUID=null;expSaved=false;expRender();expLock(false);expStatus('Nueva calicata.');};
 $('explorationList').onclick=async()=>{if(expBusy)return;const ot=$('explorationFields').querySelector('[data-field="ot_id"]').value;expLock(true);try{const v=await api('/ensayos-tecnicos/exploracion',{accion:'listar',ot_id:ot});const root=$('explorationOutput');root.replaceChildren();for(const r of v.exploraciones)expProfile(r,root);expStatus(v.exploraciones.length+' calicatas recuperadas.');}catch(e){expStatus(e.message);}finally{expLock(false);}};
 
+
+let waterSchema=null,waterUUID=null,waterBusy=false,waterSaved=false,waterMethod='S17';
+const waterStatus=t=>$('waterStatus').textContent=t;
+function waterClear(){if(!waterUUID)$('waterOutput').replaceChildren();}
+function waterRender(){
+ $('waterFields').replaceChildren();$('waterTables').replaceChildren();
+ fmake(waterSchema[waterMethod].campos,$('waterFields'));
+ const date=$('waterFields').querySelector('[data-field="fecha"]');date.type='date';date.value=$('date').value;
+ for(const t of waterSchema[waterMethod].tablas)$('waterTables').append(table(t,waterClear));waterClear();
+}
+function waterInit(schema,enabled){waterSchema=schema;waterRender();$('waterSave').hidden=!enabled;$('waterList').hidden=!enabled;$('waterWorkspace').hidden=false;}
+function waterInput(){return {campos:read($('waterFields')),tablas:Object.fromEntries([...$('waterTables').querySelectorAll('[data-table]')].map(t=>[t.dataset.table,[...t.querySelectorAll('[data-row]')].map(read)]))};}
+function waterShow(v,root){
+ root.append(el('h3','',v.contexto.punto.codigo+(v.id?' — registro '+v.id:'')));
+ for(const [k,x] of Object.entries(v.resultados))root.append(el('p','mb-1',k.replaceAll('_',' ')+': '+(x==null?'No determinado':Number(x).toLocaleString('es-CL',{maximumFractionDigits:4}))));
+ const table=el('table','table table-sm'),head=el('thead'),tr=el('tr');const keys=Object.keys(v.serie[0]||{});keys.forEach(k=>tr.append(el('th','',k.replaceAll('_',' '))));head.append(tr);table.append(head);
+ const b=el('tbody');for(const r of v.serie){const row=el('tr');keys.forEach(k=>row.append(el('td','',r[k]==null?'—':typeof r[k]==='number'?r[k].toLocaleString('es-CL',{maximumFractionDigits:4}):String(r[k]))));b.append(row);}table.append(b);const wrap=el('div','table-responsive');wrap.append(table);root.append(wrap);
+ for(const w of v.avisos)root.append(el('p','small text-secondary',w));
+ if((v.definicion_id.startsWith('S17')||v.definicion_id.startsWith('S18'))&&v.serie.length>1){
+ const plot=(key,label,xkey='tiempo_s',xlabel='Tiempo (s)')=>{const data=v.serie.filter(r=>r[key]!=null);if(!data.length)return;
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 520 200');svg.setAttribute('width','100%');svg.setAttribute('role','img');svg.setAttribute('aria-label',label+' versus '+xlabel);
+ const ymax=Math.max(1,...data.map(r=>r[key])),xmax=Math.max(1,...data.map(r=>r[xkey]));const x=n=>45+460*n/xmax,y=n=>165-140*n/ymax;
+ const node=(tag,attrs,t)=>{const e=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));if(t!==undefined)e.textContent=t;svg.append(e);};
+ node('text',{x:45,y:13,fill:'currentColor','font-size':11},label);
+ for(let i=0;i<=4;i++){const val=ymax*i/4;node('line',{x1:45,x2:505,y1:y(val),y2:y(val),stroke:'#999',opacity:.4});node('text',{x:39,y:y(val)+4,'text-anchor':'end',fill:'currentColor','font-size':10},val.toFixed(1));}
+ node('polyline',{points:data.map(r=>x(r[xkey])+','+y(r[key])).join(' '),fill:'none',stroke:'#168579','stroke-width':2});data.forEach(r=>node('circle',{cx:x(r[xkey]),cy:y(r[key]),r:3,fill:'#168579'}));node('text',{x:275,y:190,'text-anchor':'middle',fill:'currentColor','font-size':11},xlabel+': 0–'+xmax);root.append(svg);};
+ if(v.definicion_id.startsWith('S17')){plot('altura_mm','Altura de agua (mm)');plot('kfs_mm_h','Kfs por intervalo (mm/h)');}else{plot('penetracion_mm','Penetración acumulada (mm)','golpes','Golpes acumulados');plot('indice_mm_golpe','Índice (mm/golpe)','penetracion_mm','Penetración (mm)');}
+ }
+}
+function waterLock(on){waterBusy=on;for(const e of $('waterForm').querySelectorAll('input,select,button'))e.disabled=on||!!waterUUID&&!['waterNew','waterList','waterSave'].includes(e.id);$('waterSave').disabled=on||waterSaved;}
+async function waterRun(write){
+ if(waterBusy||waterSaved||(!write&&waterUUID))return;
+ if(!waterUUID&&!$('waterForm').reportValidity())return;
+ if(write&&!confirm('Guardar ensayo ficticio de prueba. ¿Continuar?'))return;
+ if(write)waterUUID=waterUUID||crypto.randomUUID();
+ waterLock(true);try{const v=await api('/ensayos-tecnicos/hidraulica',{accion:write?'guardar':'calcular',metodo:waterMethod,entrada:waterInput(),client_uuid:waterUUID});const root=$('waterOutput');root.replaceChildren();if(write){waterSaved=true;v.controles.forEach(r=>waterShow(r,root));}else waterShow(v,root);waterStatus(write?'Guardado.':'Cálculo preliminar listo.');}catch(e){waterStatus(e.message);}finally{waterLock(false);}
+}
+$('waterMethod').onchange=()=>{if(waterBusy||waterUUID)return;if(!confirm('Cambiar método reinicia la ficha. ¿Continuar?')){$('waterMethod').value=waterMethod;return;}waterMethod=$('waterMethod').value;waterRender();};
+$('waterForm').onsubmit=e=>{e.preventDefault();waterRun(false);};$('waterForm').addEventListener('input',waterClear);
+$('waterSave').onclick=()=>waterRun(true);
+$('waterNew').onclick=()=>{if(waterBusy||!confirm('Reiniciar ficha; comprueba la OT si hubo intento de guardado. ¿Continuar?'))return;waterUUID=null;waterSaved=false;waterRender();waterLock(false);};
+$('waterList').onclick=async()=>{if(waterBusy)return;waterLock(true);try{const v=await api('/ensayos-tecnicos/hidraulica',{accion:'listar',ot_id:$('waterFields').querySelector('[data-field="ot_id"]').value});const root=$('waterOutput');root.replaceChildren();v.controles.forEach(r=>waterShow(r,root));waterStatus(v.controles.length+' controles recuperados.');}catch(e){waterStatus(e.message);}finally{waterLock(false);}};
+
 (async()=>{try{const s=await api('/session',{});if(!s.autenticado||s.rol!=='administrador')throw Error('Acceso de administrador de pruebas requerido');csrf=s.csrf;
  const v=await api('/ensayos-tecnicos/definiciones');defs=v.definiciones;for(const d of defs){const o=el('option','',d.nombre);o.value=d.id;$('definition').append(o);}
- $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);expInit(v.exploracion,v.guardado_habilitado);
+ $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);expInit(v.exploracion,v.guardado_habilitado);waterInit(v.hidraulica,v.guardado_habilitado);
  }catch(e){notice(e.message+' — ingresa desde el sistema existente.');}})();
 })();
