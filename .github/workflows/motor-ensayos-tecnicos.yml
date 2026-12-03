@@ -1,7 +1,7 @@
 name: Motor de ensayos técnicos
 on:
   push:
-    branches: [feature/motor-ensayos-tecnicos, feature/granulometria, feature/limites-atterberg, feature/clasificacion-suelos, feature/proctor-densidades]
+    branches: [feature/motor-ensayos-tecnicos, feature/granulometria, feature/limites-atterberg, feature/clasificacion-suelos, feature/proctor-densidades, feature/cbr]
   pull_request:
     paths:
       - 'mvc/backend/**'
@@ -25,6 +25,7 @@ jobs:
           php mvc/backend/tests/AtterbergTest.php
           php mvc/backend/tests/ClasificacionTest.php
           php mvc/backend/tests/CompactacionTest.php
+          php mvc/backend/tests/CBRTest.php
           php mvc/backend/tests/LaboratorioTest.php
           node --check mvc/frontend/ensayos-tecnicos.js
 

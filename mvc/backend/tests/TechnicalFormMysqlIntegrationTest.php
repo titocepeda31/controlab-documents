@@ -73,4 +73,15 @@ foreach([[TechnicalForm::PN,'S09','dmcs',2000],[TechnicalForm::PM,'S10','dmcs',2
 $relative=$model->relativeSample(1,$extreme,1800,'Medición ficticia');
 verify(abs($relative['densidad_relativa_pct']-66.6666666667)<1e-6,'DR con referencias');
 try{$model->relativeSample(999,$extreme,1800,'CI');throw new LogicException('Muestra ajena');}catch(InvalidArgumentException){}
+require_once __DIR__.'/CBRTest.php';
+$proctor=compInput(TechnicalForm::PM);$proctor['campos']['metodo']='B';$proctor['campos']['volumen_cm3']=2124;$proctor['campos']['golpes']=56;$proctor['campos']['masa_preparada_g']=30000;
+foreach($proctor['tablas']['lecturas'] as &$r)$r['molde_humedo_g']=3000+($r['molde_humedo_g']-3000)*2124/944;unset($r);
+$pr=$model->save(1,'2026-12-02','10000000-0000-4000-8000-000000000010',1,TechnicalForm::PM,$proctor);
+$source=$model->cbrProctor(1,$pr['id']);verify($source['metodo']==='B','referencia B');
+$input=cbrInput($pr['id']);$record=$model->save(1,'2026-12-02','10000000-0000-4000-8000-000000000011',1,TechnicalForm::CBR,$input);
+$q=$p->prepare('SELECT e.ensayo_codigo,r.datos FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id WHERE r.id=?');$q->execute([$record['id']]);$row=$q->fetch();
+$payload=json_decode($db->reportCrypto()->decryptBytes($record['id'],$row['datos'],'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
+verify($row['ensayo_codigo']==='S13'&&$payload['fuentes']['proctor']['resultado_id']===$pr['id']&&abs($payload['resultados']['cbr_objetivo']-39.8)<.11,'persistencia CBR con fuente');
+try{$model->cbrProctor(999,$pr['id']);throw new LogicException('Proctor ajeno');}catch(InvalidArgumentException){}
+$input['campos']['dmcs']=2001;try{$model->save(1,'2026-12-02','10000000-0000-4000-8000-000000000012',1,TechnicalForm::CBR,$input);throw new LogicException('Referencia manipulada');}catch(InvalidArgumentException){}
 echo "OK MariaDB: persistencia cifrada, recarga, idempotencia, conflicto y rollback\n";

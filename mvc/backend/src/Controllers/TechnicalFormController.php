@@ -48,6 +48,14 @@ final class TechnicalFormController {
         if(!is_array($a['resultados'])||!is_numeric($field)||!is_string($origin))throw new InvalidArgumentException('Completa referencias y densidad seca de terreno en kg/m³');
         return Http::json($s,$model->relativeSample($sample,$a['resultados'],(float)$field,$origin));
     }
+    public function cbrProctor(Request $r,Response $s):Response{
+        Security::requireRole('administrador');Security::csrf($r);
+        if(($this->config['technical_forms_test_write']??false)!==true)throw new RuntimeException('Solo entorno de pruebas',403);
+        $a=Http::jsonBody($r);$sample=filter_var($a['muestra_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+        $id=filter_var($a['resultado_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+        if($sample===false||$id===false)throw new InvalidArgumentException('Completa muestra y resultado Proctor');
+        return Http::json($s,(new \Demo\Models\TechnicalFormRecord($this->db))->cbrProctor($sample,$id));
+    }
     public function save(Request $r,Response $s): Response {
         $u=Security::requireRole('administrador');Security::csrf($r);
         if(($this->config['technical_forms_test_write']??false)!==true)
