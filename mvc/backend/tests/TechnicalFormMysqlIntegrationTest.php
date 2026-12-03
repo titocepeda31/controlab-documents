@@ -134,4 +134,23 @@ foreach(['S18','S36','S37','S38'] as $i=>$code){
  verify($againExtra['controles'][0]['repetido']&&$savedExtra['controles'][0]['id']===$againExtra['controles'][0]['id'],'idempotencia complementarios');
 }
 verify(count($model->waterResults(1))===6&&count($model->fieldResults(1))===16,'recuperación complementarios separada');
+$p->exec(file_get_contents(__DIR__.'/../../database/crear_revision_tecnica_piloto.sql'));
+$rv=$model->reviewDetail('resultado',$first['id']);
+$model->reviewAction('resultado',$first['id'],1,'solicitado',$rv['hash'],'Solicitud ficticia');
+try{$model->reviewAction('resultado',$first['id'],1,'aprobado_piloto',$rv['hash'],'Autoaprobación',true);throw new LogicException('Autoaprobación');}catch(RuntimeException $e){verify($e->getCode()===409,'segundo usuario');}
+$model->reviewAction('resultado',$first['id'],2,'devuelto',$rv['hash'],'Revisar masa');
+$changed=['campos'=>['observaciones'=>'Corrección ficticia'],'tablas'=>['lecturas'=>[['masa_humeda'=>121,'masa_seca'=>110,'tara'=>10]]]];
+$cor=$model->correctSample($first['id'],1,$rv['hash'],'Corrige transcripción',$changed);
+$old=$model->reviewDetail('resultado',$first['id']);$new=$model->reviewDetail('resultado',$cor['id']);
+verify($old['registro']['estado']==='reemplazado'&&$old['contenido']['resultados']['humedad_1']==10&&$new['registro']['version']==2&&$new['contenido']['resultados']['humedad_1']==11,'versión y original conservado');
+$model->reviewAction('resultado',$cor['id'],1,'solicitado',$new['hash'],'Nueva versión');
+$model->reviewAction('resultado',$cor['id'],2,'aprobado_piloto',$new['hash'],'Revisión ficticia',true);
+verify($model->reviewDetail('resultado',$cor['id'])['registro']['estado']==='borrador','no aprobar oficialmente');
+foreach(['S10','S11','S12'] as $code){
+ $id=$extreme[$code];$rv=$model->reviewDetail('resultado',$id);$model->reviewAction('resultado',$id,1,'solicitado',$rv['hash'],'CI');$model->reviewAction('resultado',$id,2,'aprobado_piloto',$rv['hash'],'CI',true);
+}
+$ref=$model->createPilotReference(2,'proctor',$extreme['S10'],null,'CI');verify($model->pilotReference($ref['id'])['valores']['dmcs_kg_m3']==2000,'referencia Proctor revisada');
+$ref=$model->createPilotReference(2,'relativa',$extreme['S11'],$extreme['S12'],'CI');verify($model->pilotReference($ref['id'])['valores']['dmin_kg_m3']==1500,'referencia DR revisada');
+$rv=$model->reviewDetail('exploracion',$exSaved['id']);$model->reviewAction('exploracion',$exSaved['id'],1,'solicitado',$rv['hash'],'CI');$model->reviewAction('exploracion',$exSaved['id'],2,'aprobado_piloto',$rv['hash'],'CI',true);
+verify($model->reviewDetail('exploracion',$exSaved['id'])['revision']==='aprobado_piloto','revisión calicata');
 echo "OK MariaDB: persistencia cifrada, recarga, idempotencia, conflicto y rollback\n";

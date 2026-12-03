@@ -336,8 +336,41 @@ $('waterSave').onclick=()=>waterRun(true);
 $('waterNew').onclick=()=>{if(waterBusy||!confirm('Reiniciar ficha; comprueba la OT si hubo intento de guardado. ¿Continuar?'))return;waterUUID=null;waterSaved=false;waterRender();waterLock(false);};
 $('waterList').onclick=async()=>{if(waterBusy)return;waterLock(true);try{const v=await api('/ensayos-tecnicos/hidraulica',{accion:'listar',ot_id:$('waterFields').querySelector('[data-field="ot_id"]').value});const root=$('waterOutput');root.replaceChildren();v.controles.forEach(r=>waterShow(r,root));waterStatus(v.controles.length+' controles recuperados.');}catch(e){waterStatus(e.message);}finally{waterLock(false);}};
 
+
+let reviewRecord=null,reviewBusy=false;
+const reviewStatus=t=>$('reviewStatus').textContent=t;
+const reviewReset=()=>{reviewRecord=null;$('reviewDetail').replaceChildren();$('reviewCorrection').hidden=true;for(const id of ['reviewSubmit','reviewReturn','reviewApprove'])$(id).disabled=true;};
+function reviewLock(on){reviewBusy=on;for(const id of ['reviewLoad','reviewRefCreate','reviewRefLoad','reviewCorrect'])$(id).disabled=on;reviewButtons();}
+function reviewButtons(){const state=reviewRecord?.revision,eligible=reviewRecord?.registro.estado==='borrador';$('reviewSubmit').disabled=reviewBusy||!eligible||state!=='borrador';$('reviewReturn').disabled=reviewBusy||!eligible||state!=='solicitado';$('reviewApprove').disabled=$('reviewReturn').disabled;}
+function reviewFill(root,values){for(const e of root.querySelectorAll('[data-field]')){const v=values[e.dataset.field];if(v!==null&&v!==undefined)e.value=String(v);}}
+function reviewShow(v){
+ reviewRecord=v;const root=$('reviewDetail');root.replaceChildren(el('h3','',v.tipo+' #'+v.registro.id+' · versión '+v.registro.version+' · '+v.revision));
+ const detail=el('details','mb-2');detail.append(el('summary','','Mediciones y resultados originales'));const pre=el('pre','small');pre.textContent=JSON.stringify(v.contenido,null,2);detail.append(pre);root.append(detail);
+ for(const e of v.historial)root.append(el('p','small',e.creado_el+' · usuario '+e.actor_id+' · '+e.accion+' — '+e.detalle.nota));
+ $('reviewCorrection').hidden=true;
+ const d=defs.find(d=>d.id===v.contenido.definicion_id);
+ if(v.tipo==='resultado'&&v.revision==='devuelto'&&v.registro.estado==='borrador'&&d&&['S01','S02','S03','S04'].includes(d.ensayo_codigo)){
+  $('reviewFields').replaceChildren();$('reviewTables').replaceChildren();for(const fieldDef of d.campos)$('reviewFields').append(field(fieldDef));reviewFill($('reviewFields'),v.contenido.mediciones.campos);
+  for(const t of d.tablas){const original=v.contenido.mediciones.tablas[t.key];const section=table({...t,min_rows:original.length,max_rows:original.length},()=>{});$('reviewTables').append(section);[...section.querySelectorAll('[data-row]')].forEach((row,i)=>reviewFill(row,original[i]));}
+  $('reviewCorrection').hidden=false;
+ }
+ reviewButtons();
+}
+async function reviewLoad(){const kind=$('reviewKind').value,id=$('reviewId').value;reviewReset();reviewLock(true);try{const v=await api('/ensayos-tecnicos/revision',{accion:'ver',tipo:kind,id});if(kind===$('reviewKind').value&&id===$('reviewId').value){reviewShow(v);reviewStatus('Registro recuperado.');}}catch(e){reviewStatus(e.message);}finally{reviewLock(false);}}
+async function reviewRun(action){
+ if(reviewBusy||!reviewRecord)return;const v=reviewRecord;const note=$('reviewNote').value.trim();if(!note){reviewStatus('Indica motivo o evidencia.');return;}
+ if(!confirm('Registrar '+action+' en el historial piloto. ¿Continuar?'))return;
+ const body={accion:action,tipo:v.tipo,id:v.registro.id,hash:v.hash,nota:note,confirmado:$('reviewConfirm').checked};
+ if(action==='corregir')body.entrada={campos:read($('reviewFields')),tablas:Object.fromEntries([...$('reviewTables').querySelectorAll('[data-table]')].map(t=>[t.dataset.table,[...t.querySelectorAll('[data-row]')].map(read)]))};
+ reviewLock(true);try{const r=await api('/ensayos-tecnicos/revision',body);if(action==='corregir')$('reviewId').value=r.id;$('reviewNote').value='';$('reviewConfirm').checked=false;await reviewLoad();}catch(e){reviewStatus(e.message);}finally{reviewLock(false);}
+}
+$('reviewLoad').onclick=reviewLoad;$('reviewKind').onchange=reviewReset;$('reviewId').oninput=reviewReset;
+$('reviewSubmit').onclick=()=>reviewRun('solicitado');$('reviewReturn').onclick=()=>reviewRun('devuelto');$('reviewApprove').onclick=()=>reviewRun('aprobado_piloto');$('reviewCorrect').onclick=()=>reviewRun('corregir');
+$('reviewRefCreate').onclick=async()=>{if(reviewBusy)return;reviewLock(true);try{const method=$('reviewRefMethod').value;const r=await api('/ensayos-tecnicos/revision',{accion:'crear_referencia',metodo:method,resultado_1:$('reviewRefFirst').value,resultado_2:method==='relativa'?$('reviewRefSecond').value:null,nota:$('reviewNote').value});$('reviewRefId').value=r.id;reviewStatus('Referencia piloto '+r.id+' registrada.');}catch(e){reviewStatus(e.message);}finally{reviewLock(false);}};
+$('reviewRefLoad').onclick=async()=>{if(reviewBusy)return;reviewLock(true);try{const r=await api('/ensayos-tecnicos/revision',{accion:'ver_referencia',id:$('reviewRefId').value});$('reviewRefOutput').replaceChildren(el('pre','small',JSON.stringify(r,null,2)));reviewStatus('Referencia recuperada.');}catch(e){reviewStatus(e.message);}finally{reviewLock(false);}};
+
 (async()=>{try{const s=await api('/session',{});if(!s.autenticado||s.rol!=='administrador')throw Error('Acceso de administrador de pruebas requerido');csrf=s.csrf;
  const v=await api('/ensayos-tecnicos/definiciones');defs=v.definiciones;for(const d of defs){const o=el('option','',d.nombre);o.value=d.id;$('definition').append(o);}
- $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);expInit(v.exploracion,v.guardado_habilitado);waterInit(v.hidraulica,v.guardado_habilitado);
+ $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);expInit(v.exploracion,v.guardado_habilitado);waterInit(v.hidraulica,v.guardado_habilitado);$('reviewWorkspace').hidden=!v.guardado_habilitado;
  }catch(e){notice(e.message+' — ingresa desde el sistema existente.');}})();
 })();
