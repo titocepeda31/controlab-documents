@@ -21,7 +21,7 @@ function table(t){
  const add=el('button','btn btn-outline-secondary btn-sm','Agregar lectura');add.type='button';
  function controls(){add.disabled=rows.children.length>=t.max_rows;for(const b of rows.querySelectorAll('.remove-row'))b.disabled=rows.children.length<=t.min_rows;}
  function append(){if(rows.children.length>=t.max_rows)return;const preset=t.fixed_rows?.[rows.children.length];const row=el('div','border-bottom py-2');row.dataset.row='1';
-  const grid=el('div','row g-2');for(const f of t.campos){const c=el('div','col-md');const w=field(f);if(preset&&Object.hasOwn(preset,f.key)){const i=w.querySelector('[data-field]');i.value=preset[f.key];i.readOnly=true;}c.append(w);grid.append(c);}
+  const grid=el('div','row g-2');for(const f of t.campos){const c=el('div',t.campos.length>5?'col-6 col-md-4':'col-md');const w=field(f);if(preset&&Object.hasOwn(preset,f.key)){const i=w.querySelector('[data-field]');i.value=preset[f.key];i.readOnly=true;}c.append(w);grid.append(c);}
   const del=el('button','btn btn-sm btn-link text-danger remove-row','Quitar lectura');del.type='button';del.onclick=()=>{if(rows.children.length>t.min_rows){row.remove();controls();invalidate();}};
   row.append(grid);if(!t.fixed_rows)row.append(del);rows.append(row);controls();invalidate();}
  add.onclick=append;if(!t.fixed_rows)section.append(add);for(let i=0;i<t.min_rows;i++)append();return section;
@@ -43,11 +43,35 @@ function syncTables(){
 function read(root){return Object.fromEntries([...root.querySelectorAll('[data-field]')].map(i=>[i.dataset.field,i.value.trim()]));}
 function input(){return {definicion_id:active.id,entrada:{campos:read($('fields')),tablas:Object.fromEntries([...$('tables').querySelectorAll('[data-table]')].map(t=>[t.dataset.table,t.hidden?[]:[...t.querySelectorAll('[data-row]')].map(read)]))}};}
 function show(v){$('output').replaceChildren(el('h2','h3','Resultados preliminares'));
- for(const [k,n] of Object.entries(v.resultados))$('output').append(el('p','mb-1',k.replace('_',' ')+' : '+(n===null?'No determinado':typeof n==='number'?n.toLocaleString('es-CL',{maximumFractionDigits:6})+' %':String(n))));
+ for(const [k,n] of Object.entries(v.resultados))$('output').append(el('p','mb-1',k.replace('_',' ')+' : '+(n===null?'No determinado':typeof n==='number'?n.toLocaleString('es-CL',{maximumFractionDigits:6})+' '+(v.unidades?.[k]??'%'):String(n))));
  if(v.curva)renderCurve(v.curva);
+ if(v.compactacion)renderCompaction(v);
+ if(v.lecturas_densidad)renderDensityRows(v.lecturas_densidad);
  if(v.determinaciones)renderAtterberg(v);
  for(const w of v.avisos||[])$('output').append(el('p','alert alert-warning',w));
  $('output').append(el('p','text-secondary small','No constituye un resultado normativo aprobado.'));}
+function technicalTable(headers,rows){
+ const wrap=el('div','table-responsive');const t=el('table','table table-sm');const h=el('tr');for(const x of headers)h.append(el('th','',x));const head=el('thead');head.append(h);t.append(head);const body=el('tbody');
+ for(const row of rows){const r=el('tr');for(const x of row)r.append(el('td','',typeof x==='number'?x.toLocaleString('es-CL',{maximumFractionDigits:3}):String(x??'—')));body.append(r);}t.append(body);wrap.append(t);$('output').append(wrap);
+}
+function renderDensityRows(rows){technicalTable(['Lectura','Masa seca (g)','Volumen (cm³)','Densidad seca (kg/m³)'],rows.map(p=>[p.lectura,p.masa_suelo_g,p.volumen_cm3,p.densidad_seca_kg_m3]));}
+function renderCompaction(v){
+ const pts=v.compactacion;
+ technicalTable(['Lectura','H1 (%)','H2 (%)','H media (%)','D. húmeda (kg/m³)','D. seca (kg/m³)'],pts.map(p=>[p.lectura,p.humedad_1_pct,p.humedad_2_pct,p.humedad_pct,p.densidad_humeda_redondeada_kg_m3,p.densidad_seca_redondeada_kg_m3]));
+ const all=v.pico_estimado?[...pts,v.pico_estimado]:pts;
+ const xmin=Math.min(...all.map(p=>p.humedad_pct)),xmax=Math.max(...all.map(p=>p.humedad_pct));
+ const min=Math.min(...all.map(p=>p.densidad_seca_kg_m3)),max=Math.max(...all.map(p=>p.densidad_seca_kg_m3));
+ const margin=Math.max(20,(max-min)*.12),lo=min-margin,hi=max+margin;
+ const x=w=>66+539*(w-xmin)/(xmax-xmin),y=d=>270-240*(d-lo)/(hi-lo);
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 640 320');svg.setAttribute('width','100%');svg.setAttribute('role','img');svg.setAttribute('aria-label','Curva de compactación: puntos medidos y pico estimado');
+ const mk=(tag,attrs,txt)=>{const node=document.createElementNS(ns,tag);for(const [k,val] of Object.entries(attrs))node.setAttribute(k,String(val));if(txt!==undefined)node.textContent=txt;svg.append(node);};
+ for(let i=0;i<=5;i++){const d=lo+(hi-lo)*i/5,w=xmin+(xmax-xmin)*i/5;mk('line',{x1:66,x2:605,y1:y(d),y2:y(d),stroke:'#aaa','stroke-opacity':'.4'});mk('text',{x:58,y:y(d)+4,'text-anchor':'end','font-size':10,fill:'currentColor'},Math.round(d));mk('text',{x:x(w),y:288,'text-anchor':'middle','font-size':10,fill:'currentColor'},w.toFixed(1)+'%');}
+ mk('polyline',{points:pts.map(p=>x(p.humedad_pct)+','+y(p.densidad_seca_kg_m3)).join(' '),fill:'none',stroke:'#167e72','stroke-width':2});
+ for(const p of pts)mk('circle',{cx:x(p.humedad_pct),cy:y(p.densidad_seca_kg_m3),r:4,fill:'#167e72'});
+ if(v.pico_estimado){const p=v.pico_estimado;mk('circle',{cx:x(p.humedad_pct),cy:y(p.densidad_seca_kg_m3),r:5,fill:'#c77712'});}
+ mk('text',{x:330,y:310,'text-anchor':'middle','font-size':12,fill:'currentColor'},'Humedad (%) — densidad seca en kg/m³');$('output').append(svg);
+ $('output').append(el('p','small text-secondary','Verde: puntos medidos. Naranja: máximo estimado (si está disponible).'));
+}
 function renderAtterberg(v){
  const points=v.determinaciones;if(!points.length)return;
  const fmt=x=>Number(x).toLocaleString('es-CL',{maximumFractionDigits:3});
@@ -120,8 +144,25 @@ $('classRun').onclick=async()=>{if(classSample!==$('classSample').value||!classS
  $('classOutput').append(el('p','small text-secondary',v.perfil+' — fuentes: '+Object.entries(v.fuentes).map(([k,r])=>k+' #'+r.resultado_id+' v'+r.version).join(', ')));
  }catch(e){$('classOutput').textContent=e.message;}
 };
+let drSample=null;
+$('drSample').oninput=()=>{drSample=null;$('drChoices').replaceChildren();$('drRun').disabled=true;$('drOutput').replaceChildren();};
+$('drLoad').onclick=async()=>{const sample=$('drSample').value;drSample=null;$('drRun').disabled=true;$('drChoices').replaceChildren();$('drOutput').replaceChildren();
+ try{const v=await api('/ensayos-tecnicos/densidad-relativa',{muestra_id:sample});if(sample!==$('drSample').value)return;drSample=sample;
+ for(const [code,name] of [['S11','Densidad mínima'],['S12','Densidad máxima vibrada']]){
+ const l=el('label','form-label d-block',name);const s=el('select','form-select mb-2');s.dataset.code=code;const o=el('option','','Seleccionar resultado');o.value='';s.append(o);
+ for(const r of v.candidatos.filter(x=>x.ensayo_codigo===code)){const a=el('option','','Resultado '+r.id+' · versión '+r.version);a.value=r.id;s.append(a);}l.append(s);$('drChoices').append(l);}
+ $('drRun').disabled=false;
+ }catch(e){$('drOutput').textContent=e.message;}
+};
+$('drRun').onclick=async()=>{if(!drSample||drSample!==$('drSample').value)return;const ids=Object.fromEntries([...$('drChoices').querySelectorAll('select')].map(s=>[s.dataset.code,s.value]));
+ try{const v=await api('/ensayos-tecnicos/densidad-relativa',{muestra_id:drSample,resultados:ids,densidad_terreno_kg_m3:$('drField').value.replace(',','.'),origen:$('drOrigin').value});
+ $('drOutput').replaceChildren(el('h3','','Densidad relativa: '+v.densidad_relativa_pct.toLocaleString('es-CL',{maximumFractionDigits:2})+' %'),el('p','','Mínima '+v.densidad_minima_kg_m3+' · máxima '+v.densidad_maxima_kg_m3+' · terreno '+v.densidad_terreno_kg_m3+' kg/m³'));
+ for(const w of v.avisos)$('drOutput').append(el('p','alert alert-warning',w));
+ $('drOutput').append(el('p','small text-secondary',Object.entries(v.fuentes).map(([k,r])=>k+' #'+r.resultado_id+' v'+r.version).join(', ')));
+ }catch(e){$('drOutput').textContent=e.message;}
+};
 (async()=>{try{const s=await api('/session',{});if(!s.autenticado||s.rol!=='administrador')throw Error('Acceso de administrador de pruebas requerido');csrf=s.csrf;
  const v=await api('/ensayos-tecnicos/definiciones');defs=v.definiciones;for(const d of defs){const o=el('option','',d.nombre);o.value=d.id;$('definition').append(o);}
- $('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();
+ $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();
  }catch(e){notice(e.message+' — ingresa desde el sistema existente.');}})();
 })();

@@ -60,4 +60,17 @@ verify($class['aashto']==='A-2-6'&&$class['uscs']===null&&abs($class['ip']-19.5)
 verify($class['fuentes']['S01']['resultado_id']===$g['id'],'referencia de versión');
 try{$model->classifySample(999,$ids);throw new LogicException('Otra muestra aceptada');}catch(InvalidArgumentException){}
 try{$model->classifySample(1,['S01'=>$ids['S03'],'S03'=>$ids['S03'],'S04'=>$ids['S04']]);throw new LogicException('Tipo incorrecto aceptado');}catch(InvalidArgumentException){}
+require_once __DIR__.'/CompactacionTest.php';
+$extreme=[];
+foreach([[TechnicalForm::PN,'S09','dmcs',2000],[TechnicalForm::PM,'S10','dmcs',2000],[TechnicalForm::DMIN,'S11','dmin',1500],[TechnicalForm::DMAX,'S12','dmax',2000]] as $i=>[$def,$code,$key,$expected]){
+    $saved=$model->save(1,'2026-12-02','10000000-0000-4000-8000-00000000000'.($i+6),1,$def,compInput($def));
+    $q=$p->prepare('SELECT e.ensayo_codigo,r.datos FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id WHERE r.id=?');$q->execute([$saved['id']]);$row=$q->fetch();
+    verify($row['ensayo_codigo']===$code,'código compactación');
+    $data=json_decode($db->reportCrypto()->decryptBytes($saved['id'],$row['datos'],'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
+    verify(abs($data['resultados'][$key]-$expected)<.01,'densidad recuperada');
+    $extreme[$code]=$saved['id'];
+}
+$relative=$model->relativeSample(1,$extreme,1800,'Medición ficticia');
+verify(abs($relative['densidad_relativa_pct']-66.6666666667)<1e-6,'DR con referencias');
+try{$model->relativeSample(999,$extreme,1800,'CI');throw new LogicException('Muestra ajena');}catch(InvalidArgumentException){}
 echo "OK MariaDB: persistencia cifrada, recarga, idempotencia, conflicto y rollback\n";

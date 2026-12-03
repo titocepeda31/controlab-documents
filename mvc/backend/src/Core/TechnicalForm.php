@@ -10,7 +10,12 @@ final class TechnicalForm {
     public const GRAN = 'S01-mc2022-piloto-v1';
     public const LL = 'S03-mc2024-piloto-v1';
     public const LP = 'S04-mc2024-piloto-v1';
+    public const PN='S09-mc2022-piloto-v1';
+    public const PM='S10-mc2022-piloto-v1';
+    public const DMIN='S11-mc2022-piloto-v1';
+    public const DMAX='S12-mc2022-piloto-v1';
     public static function definition(string $id): array {
+        if(in_array($id,[self::PN,self::PM,self::DMIN,self::DMAX],true))return self::densityDefinition($id);
         if ($id === self::LL || $id === self::LP) return self::atterbergDefinition($id);
         if ($id === self::GRAN) return self::granDefinition();
         if ($id !== self::ID) throw new InvalidArgumentException('Definición desconocida');
@@ -35,7 +40,7 @@ final class TechnicalForm {
             ]]
         ];
     }
-    public static function catalog(): array { return [self::definition(self::ID),self::definition(self::GRAN),self::definition(self::LL),self::definition(self::LP)]; }
+    public static function catalog(): array { return [self::definition(self::ID),self::definition(self::GRAN),self::definition(self::LL),self::definition(self::LP),self::definition(self::PN),self::definition(self::PM),self::definition(self::DMIN),self::definition(self::DMAX)]; }
 
     private static function granDefinition(): array {
         $n=static fn($key,$label,$unit='g',$required=true)=>['key'=>$key,'label'=>$label,'type'=>'decimal','unit'=>$unit,'required'=>$required,'min'=>0,'max'=>1000000];
@@ -276,6 +281,163 @@ final class TechnicalForm {
             'd10_mm'=>$d10,'d30_mm'=>$d30,'d60_mm'=>$d60,'cu'=>$cu,'cc'=>$cc,'avisos'=>$alerts];
     }
 
+
+    private static function densityDefinition(string $id): array {
+        $proctor=in_array($id,[self::PN,self::PM],true);$max=$id===self::DMAX;
+        $num=static fn($key,$label,$unit,$required=true,$min=0,$max=1000000)=>['key'=>$key,'label'=>$label,'type'=>'decimal','unit'=>$unit,'required'=>$required,'min'=>$min,'max'=>$max];
+        $txt=static fn($key,$label,$required=true)=>['key'=>$key,'label'=>$label,'type'=>'text','required'=>$required,'max_length'=>500];
+        $sel=static fn($key,$label,$options)=>['key'=>$key,'label'=>$label,'type'=>'select','options'=>$options,'required'=>true];
+        $common=[$txt('ejecutor','Identificación del ejecutor'),$txt('molde','Identificación del molde'),$txt('calibracion','Referencia de calibración vigente del molde'),
+            $txt('balanza','Identificación de balanza'),$txt('horno','Identificación de horno'),
+            $num('volumen_cm3','Volumen calibrado','cm³',true,1),$num('tara_molde_g','Masa del molde vacío','g',true,1),
+            $txt('observaciones','Observaciones',false)];
+        if($proctor){
+            $fields=array_merge($common,[$sel('metodo','Método seleccionado',['A','B','C','D']),
+                $txt('pison','Identificación del pisón'),$num('masa_pison_g','Masa del pisón','g',true,1),
+                $num('caida_mm','Altura de caída','mm',true,1),$num('capas','Capas','',true,1,10),$num('golpes','Golpes por capa','',true,1,100),
+                $num('masa_preparada_g','Masa de muestra preparada','g',true,1),$num('retenido_corte_pct','Retenido en tamiz de corte (5 o 20 mm)','%',true,0,100),
+                $sel('tratamiento_gruesos','Tratamiento del retenido',['sin_retenido','descarte','reemplazo_D']),$txt('detalle_gruesos','Detalle de descarte / reemplazo',false)]);
+            $rows=[$num('molde_humedo_g','Molde + suelo compactado','g',true,1),$num('agua_agregada_g','Agua añadida','g',false),$num('curado_h','Curado','h')];
+            foreach([1,2] as $i){
+                $rows[]=$txt('capsula_'.$i,'Cápsula '.$i);
+                foreach(['humeda'=>'Cápsula + húmedo','seca'=>'Cápsula + seco','tara'=>'Cápsula vacía'] as $key=>$label)$rows[]=$num($key.'_'.$i,$label.' '.$i,'g');
+            }
+            $code=$id===self::PN?'S09':'S10';$name=$id===self::PN?'Proctor normal':'Proctor modificado';$ref=$id===self::PN?'8.102.6':'8.102.7';
+        }else{
+            $fields=array_merge($common,[$sel('tamano_nominal_mm','Tamaño máximo nominal',['5','10','20','25','40','50','63','80']),
+                $sel('molde_nominal_l','Capacidad nominal del molde',['2.8','14.2']),
+                $num('masa_preparada_g','Masa de muestra seca preparada','g',true,1),
+                $num('finos_0075_pct','Pasante 0,075 mm (medido, no estimar desde 0,080)','%',true,0,100),
+                $num('ip','Índice de plasticidad','%',true,0,100),
+                $txt('antecedente_suelo','Referencia de granulometría / plasticidad'),
+                $sel('suelo_aplicable','Suelo no cohesivo, no cementado y de flujo libre',['confirmado','no_confirmado'])]);
+            if(!$max){
+                $fields[]=$sel('llenado','Método de llenado',['embudo_13','embudo_25','poruna','pala']);
+                $fields[]=$sel('consistencia','Consistencia de repeticiones revisada por operador',['confirmada','pendiente']);
+                $rows=[$num('molde_seco_g','Molde + suelo seco','g',true,1)];
+            }else{
+                array_push($fields,$sel('condicion','Método de vibración',['seco','humedo']),
+                    $txt('mesa','Identificación mesa vibratoria'),$txt('calibre','Identificación calibre'),
+                    $num('area_cm2','Área transversal calibrada','cm²',true,1),
+                    $num('li_mm','Lectura inicial calibrada Li','mm'),
+                    $txt('seleccion_metodo','Antecedente de comparación seco/húmedo o justificación'),
+                    $sel('comparacion','Comparación seco/húmedo revisada',['confirmada','pendiente']));
+                $rows=[$num('masa_seca_g','Masa neta seca del suelo','g',true,1),
+                    $num('lf_1_mm','Lectura final lado 1','mm'),$num('lf_2_mm','Lectura final lado 2','mm'),
+                    $sel('frecuencia_hz','Frecuencia',['50','60']),$num('amplitud_mm','Doble amplitud','mm',true,.001,10),
+                    $num('vibracion_min','Duración de vibración','min',true,.01,100),
+                    $num('intensidad_llenado_mm','Doble amplitud de llenado (método húmedo)','mm',false),
+                    $num('llenado_min','Duración de llenado húmedo','min',false),
+                    $num('remojo_min','Tiempo de remojo (si partió seco)','min',false)];
+            }
+            $code=$max?'S12':'S11';$name=$max?'Densidad seca máxima por vibración':'Densidad seca mínima';$ref='8.102.8';
+        }
+        return ['id'=>$id,'ensayo_codigo'=>$code,'nombre'=>$name.' — piloto','version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,
+            'referencia_consultada'=>'MC-V8 '.$ref.', junio 2022 (copia edición 2024; verificar método vigente)',
+            'estado'=>'piloto_no_validado','sujeto'=>'muestra','campos'=>$fields,
+            'tablas'=>[['key'=>'lecturas','label'=>$proctor?'Determinaciones de compactación':'Determinaciones de densidad','min_rows'=>$proctor?5:3,'max_rows'=>20,'campos'=>$rows]]];
+    }
+    private static function densityResults(string $id,array $data): array {
+        $f=$data['campos'];$rows=$data['tablas']['lecturas'];$warnings=[];$repeat=false;
+        $v=$f['volumen_cm3'];$tare=$f['tara_molde_g'];$pts=[];$values=[];
+        $roundDensity=static fn($d)=>round($d/10,0,PHP_ROUND_HALF_UP)*10;
+        if(in_array($id,[self::PN,self::PM],true)){
+            $small=in_array($f['metodo'],['A','C'],true);$normal=$id===self::PN;
+            if($v<($small?936:2103)||$v>($small?952:2145)||$f['masa_preparada_g']<($small?15000:30000))
+                throw new InvalidArgumentException('Revisa capacidad calibrada y masa mínima para el método');
+            if($f['capas']!==($normal?3.0:5.0)||$f['golpes']!==($small?25.0:56.0))
+                throw new InvalidArgumentException('Capas o golpes incompatibles con método');
+            if(abs($f['masa_pison_g']-($normal?2500:4500))>($normal?10:20)||abs($f['caida_mm']-($normal?305:460))>2)
+                $warnings[]='Revisar masa del pisón y caída; parámetros fuera de perfil nominal piloto.';
+            if(($f['retenido_corte_pct']===0.0)!==($f['tratamiento_gruesos']==='sin_retenido')||($f['tratamiento_gruesos']==='reemplazo_D'&&$f['metodo']!=='D')||($f['retenido_corte_pct']>0&&trim((string)$f['detalle_gruesos'])===''))
+                throw new InvalidArgumentException('Completa tratamiento del material retenido; reemplazo solo en método D');
+            if($f['tratamiento_gruesos']==='reemplazo_D')$warnings[]='Reemplazo de gruesos declarado: revisión técnica de masas y fracciones pendiente.';
+            $previous=-1;
+            foreach($rows as $i=>$r){
+                $mass=$r['molde_humedo_g']-$tare;
+                if($mass<=0)throw new InvalidArgumentException('Masa compactada inválida en lectura '.($i+1));
+                $ws=[];
+                foreach([1,2] as $j){
+                    $dry=$r['seca_'.$j]-$r['tara_'.$j];$water=$r['humeda_'.$j]-$r['seca_'.$j];
+                    if($dry<=0||$water<0)throw new InvalidArgumentException('Masas de humedad incoherentes en lectura '.($i+1));
+                    $ws[]=round(100*$water/$dry,1,PHP_ROUND_HALF_UP);
+                }
+                if($r['capsula_1']===$r['capsula_2'])throw new InvalidArgumentException('Identifica dos cápsulas distintas');
+                $w=array_sum($ws)/2;
+                if(!is_finite($w)||$w>200||$w<=$previous)throw new InvalidArgumentException('Registra humedades crecientes y dentro del alcance piloto');
+                $previous=$w;$wet=1000*$mass/$v;$dry=$wet/(1+$w/100);
+                if($dry>4000)throw new InvalidArgumentException('Densidad incompatible con alcance piloto, revisar unidades');
+                $pts[]=['lectura'=>$i+1,'humedad_1_pct'=>$ws[0],'humedad_2_pct'=>$ws[1],'diferencia_humedad_pct'=>abs($ws[0]-$ws[1]),'humedad_pct'=>$w,'masa_suelo_g'=>$mass,'densidad_humeda_kg_m3'=>$wet,'densidad_seca_kg_m3'=>$dry,
+                    'densidad_humeda_redondeada_kg_m3'=>$roundDensity($wet),'densidad_seca_redondeada_kg_m3'=>$roundDensity($roundDensity($wet)/(1+$w/100))];
+                $values[]=$dry;
+            }
+            $peak=max($values);$k=array_search($peak,$values,true);$n=count($values);
+            $wetValues=array_column($pts,'densidad_humeda_kg_m3');
+            if($k===0||$k===$n-1||$wetValues[$n-1]>=max(array_slice($wetValues,0,-1))){
+                $repeat=true;$warnings[]='No se delimita el máximo seco o falta descenso de densidad húmeda. Añadir determinaciones.';
+            }
+            $opt=null;$dmcs=null;$fit=null;
+            if(!$repeat){
+                [$l,$m,$r]=[$pts[$k-1],$pts[$k],$pts[$k+1]];
+                $x1=$l['humedad_pct'];$x2=$m['humedad_pct'];$x3=$r['humedad_pct'];
+                $y1=$l['densidad_seca_kg_m3'];$y2=$m['densidad_seca_kg_m3'];$y3=$r['densidad_seca_kg_m3'];
+                $s1=($y2-$y1)/($x2-$x1);$s2=($y3-$y2)/($x3-$x2);$a=($s2-$s1)/($x3-$x1);
+                if($a<0){$vertex=($x1+$x2)/2-$s1/(2*$a);
+                    $yv=$y1+$s1*($vertex-$x1)+$a*($vertex-$x1)*($vertex-$x2);
+                    if($vertex>=$x1&&$vertex<=$x3&&$yv>=$peak-1e-8&&$yv<=4000){$opt=round($vertex,2);$dmcs=$roundDensity($yv);$fit=['humedad_pct'=>$vertex,'densidad_seca_kg_m3'=>$yv,'puntos'=>[$k,$k+1,$k+2]];}
+                }
+                if($fit===null){$repeat=true;$warnings[]='Curva sin máximo interior válido; revisar determinaciones.';}
+            }
+            $warnings[]='Pico estimado por parábola local de tres puntos; método de ajuste piloto, requiere revisión técnica. No es referencia aprobada.';
+            return ['resultados'=>['maximo_medido_kg_m3'=>$roundDensity($peak),'humedad_maximo_medido_pct'=>$pts[$k]['humedad_pct'],'dmcs'=>$dmcs,'ho'=>$opt],
+                'unidades'=>['maximo_medido_kg_m3'=>'kg/m³','humedad_maximo_medido_pct'=>'%','dmcs'=>'kg/m³','ho'=>'%'],
+                'compactacion'=>$pts,'pico_estimado'=>$fit,'avisos'=>$warnings,'requiere_repeticion'=>$repeat];
+        }
+        $max=$id===self::DMAX;$size=(int)$f['tamano_nominal_mm'];$small=$size<=20;
+        if($f['suelo_aplicable']!=='confirmado'||$f['finos_0075_pct']>15||$f['ip']>6)throw new InvalidArgumentException('Material fuera del alcance histórico de 8.102.8');
+        if($f['molde_nominal_l']!==($small?'2.8':'14.2')||($small?($v<2500||$v>3100):($v<13000||$v>15500))||$f['masa_preparada_g']<($small?10000:35000))
+            throw new InvalidArgumentException('Revisa molde y masa preparada según tamaño nominal (rango volumétrico piloto)');
+        if(!$max){
+            $expected=$size===5?['embudo_13']:($size===10?['embudo_25']:($size>=50?['poruna','pala']:['poruna']));
+            if(!in_array($f['llenado'],$expected,true))throw new InvalidArgumentException('Aparato de llenado incompatible con tamaño nominal');
+            foreach($rows as $i=>$r){
+                $mass=$r['molde_seco_g']-$tare;if($mass<=0)throw new InvalidArgumentException('Masa seca inválida');
+                $d=1000*$mass/$v;if($d>4000)throw new InvalidArgumentException('Revisa unidades de densidad');
+                $values[]=$d;$pts[]=['lectura'=>$i+1,'masa_suelo_g'=>$mass,'volumen_cm3'=>$v,'densidad_seca_kg_m3'=>$d];
+            }
+            $repeat=$f['consistencia']!=='confirmada';
+            if($repeat)$warnings[]='Falta confirmar consistencia de las repeticiones; no asignar densidad mínima.';
+        }else{
+            foreach($rows as $i=>$r){
+                $lf=round(($r['lf_1_mm']+$r['lf_2_mm'])/2,2,PHP_ROUND_HALF_UP);
+                $vc=round($v-($f['li_mm']-$lf)*$f['area_cm2']/10,0,PHP_ROUND_HALF_UP);
+                if($vc<=0||$vc>$v)throw new InvalidArgumentException('Volumen compactado incoherente en lectura '.($i+1));
+                $d=1000*$r['masa_seca_g']/$vc;if($d>4000)throw new InvalidArgumentException('Revisa unidades de densidad');
+                $wet=$f['condicion']==='humedo';
+                if($wet&&($r['intensidad_llenado_mm']===null||$r['llenado_min']===null))throw new InvalidArgumentException('Método húmedo requiere registrar intensidad y tiempo de llenado');
+                if(!$wet&&($r['intensidad_llenado_mm']!==null||$r['llenado_min']!==null||$r['remojo_min']!==null))throw new InvalidArgumentException('No corresponde información de llenado húmedo');
+                $hz=$r['frecuencia_hz'];if(abs($r['amplitud_mm']-($hz==='50'?.48:.33))>1e-8||abs($r['vibracion_min']-($hz==='50'?10:8))>1e-8)$warnings[]='Lectura '.($i+1).': vibración diferente del perfil histórico nominal; revisar justificación.';
+                if($wet&&($r['llenado_min']!==($small?3.0:6.0)||($r['remojo_min']!==null&&$r['remojo_min']<30)))$warnings[]='Lectura '.($i+1).': revisar llenado o remojo del método húmedo.';
+                $values[]=$d;$pts[]=['lectura'=>$i+1,'masa_suelo_g'=>$r['masa_seca_g'],'lf_promedio_mm'=>$lf,'volumen_cm3'=>$vc,'densidad_seca_kg_m3'=>$d];
+            }
+            $avg=array_sum($values)/count($values);
+            if(max(array_map(static fn($d)=>100*abs($d-$avg)/$avg,$values))>2+1e-9){$repeat=true;$warnings[]='Diferencia respecto al promedio supera 2%; repetir determinaciones.';}
+            if($f['comparacion']!=='confirmada')$warnings[]='Comparación seco/húmedo pendiente. No utilizar como referencia aprobada.';
+        }
+        $resultKey=$max?'dmax':'dmin';$selected=$max?max($values):min($values);
+        return ['resultados'=>[$resultKey=>$repeat?null:$roundDensity($selected)],'unidades'=>[$resultKey=>'kg/m³'],'lecturas_densidad'=>$pts,
+            'avisos'=>$warnings,'requiere_repeticion'=>$repeat];
+    }
+    public static function relativeDensity(float $min,float $max,float $field): array {
+        if(!is_finite($min)||!is_finite($max)||!is_finite($field)||$min<=0||$max<=$min||$field<=0||$max>4000||$field>4000)
+            throw new InvalidArgumentException('Densidades inválidas; usar kg/m³ y máxima mayor que mínima');
+        $dr=100*$max*($field-$min)/($field*($max-$min));
+        return ['densidad_minima_kg_m3'=>$min,'densidad_maxima_kg_m3'=>$max,'densidad_terreno_kg_m3'=>$field,
+            'densidad_relativa_pct'=>$dr,'avisos'=>$field<$min||$field>$max?['Densidad en terreno fuera del intervalo de referencia; revisar. No se recorta el porcentaje.']:[],
+            'alcance'=>'piloto_no_validado'];
+    }
+
+
     private static function fields(array $definition,array $values): array {
         $known=array_column($definition,'key');
         if(array_diff(array_keys($values),$known)) throw new InvalidArgumentException('Campos desconocidos');
@@ -327,6 +489,10 @@ final class TechnicalForm {
                 }
                 catch(InvalidArgumentException $e){throw new InvalidArgumentException('Lectura '.($i+1).': '.$e->getMessage());}
             }
+        }
+        if(in_array($id,[self::PN,self::PM,self::DMIN,self::DMAX],true)){
+            return ['version_payload'=>2,'definicion_id'=>$id,'version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,
+                'referencia_consultada'=>$d['referencia_consultada'],'mediciones'=>$data,'alcance'=>'piloto_no_validado']+self::densityResults($id,$data);
         }
         if($id===self::LL||$id===self::LP){
             return ['version_payload'=>2,'definicion_id'=>$id,'version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,

@@ -34,6 +34,27 @@ final class TechnicalFormRecord {
         return TechnicalForm::classify($g['curva'],(float)$ll,(float)$lp)+['muestra_id'=>$sample,'fuentes'=>$sources];
     }
 
+    public function densityCandidates(int $sample): array {
+        $q=$this->db->connection()->prepare("SELECT r.id,r.version,e.ensayo_codigo,e.fecha FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id WHERE e.muestra_id=? AND r.estado='borrador' AND e.ensayo_codigo IN ('S11','S12') ORDER BY r.id DESC LIMIT 200");
+        $q->execute([$sample]);return $q->fetchAll();
+    }
+    public function relativeSample(int $sample,array $ids,float $field,string $origin): array {
+        if(trim($origin)===''||mb_strlen($origin)>500)throw new InvalidArgumentException('Identifica la procedencia de la densidad de terreno declarada');
+        $q=$this->db->connection()->prepare("SELECT r.id,r.version,r.datos FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id WHERE r.id=? AND e.muestra_id=? AND e.ensayo_codigo=? AND r.estado='borrador'");
+        $values=[];$sources=[];
+        foreach(['S11'=>[TechnicalForm::DMIN,'dmin'],'S12'=>[TechnicalForm::DMAX,'dmax']] as $code=>[$def,$key]){
+            $id=filter_var($ids[$code]??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            if($id===false)throw new InvalidArgumentException('Selecciona resultado '.$code);
+            $q->execute([$id,$sample,$code]);$r=$q->fetch();if(!$r)throw new InvalidArgumentException('Resultado ajeno o inexistente');
+            $v=json_decode($this->db->reportCrypto()->decryptBytes($id,$r['datos'],'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
+            if(($v['definicion_id']??null)!==$def||($v['requiere_repeticion']??true)!==false||!is_numeric($v['resultados'][$key]??null))throw new InvalidArgumentException('Referencia incompatible o requiere repetir');
+            $values[$code]=(float)$v['resultados'][$key];$sources[$code]=['resultado_id'=>$id,'version'=>(int)$r['version'],'definicion_id'=>$def];
+        }
+        $result=TechnicalForm::relativeDensity($values['S11'],$values['S12'],$field);
+        $result['avisos'][]='Densidad de terreno declarada y referencias piloto no aprobadas. Vínculo a ensayo de campo y revisión pendientes.';
+        return $result+['muestra_id'=>$sample,'fuentes'=>$sources,'origen_densidad_terreno'=>$origin];
+    }
+
     public function save(int $sample,string $date,string $uuid,int $actor,string $definition,array $input): array {
         $payload=TechnicalForm::calculate($definition,$input);
         $pdo=$this->db->connection();
