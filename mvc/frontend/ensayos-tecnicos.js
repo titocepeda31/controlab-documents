@@ -15,15 +15,15 @@ function field(f){
  else{i.type='text';i.inputMode=f.type==='decimal'?'decimal':'text';if(f.max_length)i.maxLength=f.max_length;}
  i.required=!!f.required;i.dataset.field=f.key;wrap.append(i);return wrap;
 }
-function table(t){
+function table(t,onEdit=invalidate){
  const section=el('section','border rounded p-3 mb-3');section.dataset.table=t.key;
  section.append(el('h2','h3',t.label));const rows=el('div','technical-rows');section.append(rows);
  const add=el('button','btn btn-outline-secondary btn-sm','Agregar lectura');add.type='button';
  function controls(){add.disabled=rows.children.length>=t.max_rows;for(const b of rows.querySelectorAll('.remove-row'))b.disabled=rows.children.length<=t.min_rows;}
  function append(){if(rows.children.length>=t.max_rows)return;const preset=t.fixed_rows?.[rows.children.length];const row=el('div','border-bottom py-2');row.dataset.row='1';
   const grid=el('div','row g-2');for(const f of t.campos){const c=el('div',t.campos.length>5?'col-6 col-md-4':'col-md');const w=field(f);if(preset&&Object.hasOwn(preset,f.key)){const i=w.querySelector('[data-field]');i.value=preset[f.key];i.readOnly=true;}c.append(w);grid.append(c);}
-  const del=el('button','btn btn-sm btn-link text-danger remove-row','Quitar lectura');del.type='button';del.onclick=()=>{if(rows.children.length>t.min_rows){row.remove();controls();invalidate();}};
-  row.append(grid);if(!t.fixed_rows)row.append(del);rows.append(row);controls();invalidate();}
+  const del=el('button','btn btn-sm btn-link text-danger remove-row','Quitar lectura');del.type='button';del.onclick=()=>{if(rows.children.length>t.min_rows){row.remove();controls();onEdit();}};
+  row.append(grid);if(!t.fixed_rows)row.append(del);rows.append(row);controls();onEdit();}
  add.onclick=append;if(!t.fixed_rows)section.append(add);for(let i=0;i<t.min_rows;i++)append();return section;
 }
 function invalidate(){if(saved)return;$('output').replaceChildren();}
@@ -245,8 +245,56 @@ $('fieldNew').onclick=()=>{if(fieldBusy)return;if(!confirm('Reiniciar lote. Si h
 $('fieldList').onclick=async()=>{if(fieldBusy)return;const ot=$('fieldCommon').querySelector('[data-field="ot_id"]').value;fieldLock(true);try{fieldShow(await api('/ensayos-tecnicos/terreno',{accion:'listar',ot_id:ot}));fstatus('Controles de la OT recuperados.');}catch(e){fstatus(e.message);}finally{fieldLock(false);}};
 $('fieldForm').addEventListener('input',()=>{if(!fieldFrozen)$('fieldOutput').replaceChildren();});
 
+
+let expSchema=null,expUUID=null,expBusy=false,expSaved=false;
+const expStatus=t=>$('explorationStatus').textContent=t;
+function expClear(){if(!expUUID)$('explorationOutput').replaceChildren();}
+function expRender(){
+ $('explorationFields').replaceChildren();$('explorationTables').replaceChildren();fmake(expSchema.campos,$('explorationFields'));
+ const date=$('explorationFields').querySelector('[data-field="fecha"]');date.type='date';date.value=$('date').value;
+ for(const t of expSchema.tablas)$('explorationTables').append(table(t,expClear));
+ const first=$('explorationTables').querySelector('[data-table="estratos"] [data-field="desde_m"]');first.value='0';
+ const waterDate=$('explorationTables').querySelector('[data-table="napa"] [data-field="fecha"]');waterDate.value=date.value;
+ $('explorationOutput').replaceChildren();
+}
+function expInit(schema,enabled){expSchema=schema;expRender();$('explorationSave').hidden=!enabled;$('explorationList').hidden=!enabled;$('explorationWorkspace').hidden=false;}
+function expInput(){return {campos:read($('explorationFields')),tablas:Object.fromEntries([...$('explorationTables').querySelectorAll('[data-table]')].map(t=>[t.dataset.table,[...t.querySelectorAll('[data-row]')].map(read)]))};}
+function expProfile(v,root){
+ const c=v.mediciones.campos,t=v.mediciones.tablas;root.append(el('h3','',c.codigo+' — '+c.ubicacion+' ('+c.profundidad_m+' m)'+(v.id?' · registro '+v.id:'')));
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');const h=Math.max(260,v.perfil.length*65+40);
+ svg.setAttribute('viewBox','0 0 560 '+h);svg.setAttribute('width','100%');svg.setAttribute('role','img');svg.setAttribute('aria-label','Perfil estratigráfico esquemático; profundidades y muestras en tabla');
+ const mk=(tag,attrs,txt)=>{const e=document.createElementNS(ns,tag);for(const [k,val] of Object.entries(attrs))e.setAttribute(k,String(val));if(txt!==undefined)e.textContent=txt;svg.append(e);};
+ const y=z=>20+(h-40)*z/c.profundidad_m;const colors=['#ae855e','#d6c09a','#a6a49c','#b2a59c','#d2b7a4'];
+ v.perfil.forEach((r,i)=>{mk('rect',{x:65,y:y(r.desde_m),width:115,height:y(r.hasta_m)-y(r.desde_m),fill:colors[i%colors.length],stroke:'#555','stroke-width':.7});mk('text',{x:122,y:(y(r.desde_m)+y(r.hasta_m))/2+4,'text-anchor':'middle','font-size':11,fill:'#222'},r.codigo);mk('line',{x1:55,x2:180,y1:y(r.desde_m),y2:y(r.desde_m),stroke:'currentColor',opacity:.6});mk('text',{x:50,y:y(r.desde_m)+4,'text-anchor':'end','font-size':11,fill:'currentColor'},r.desde_m+' m');});
+ mk('text',{x:50,y:y(c.profundidad_m)+4,'text-anchor':'end','font-size':11,fill:'currentColor'},c.profundidad_m+' m');
+ for(const m of t.muestras){const z=(m.desde_m+m.hasta_m)/2;mk('line',{x1:180,x2:203,y1:y(z),y2:y(z),stroke:'currentColor'});mk('text',{x:208,y:y(z)+4,'font-size':11,fill:'currentColor'},m.codigo);}
+ for(const w of t.napa.filter(r=>r.estado==='observada')){mk('line',{x1:65,x2:180,y1:y(w.profundidad_m),y2:y(w.profundidad_m),stroke:'#166bb2','stroke-width':2,'stroke-dasharray':'5 3'});}
+ root.append(svg,el('p','small text-secondary','Colores esquemáticos, no simbología normativa. Líneas azules: niveles de napa observados; ver fechas abajo.'));
+ const tab=(headers,rows)=>{const wrap=el('div','table-responsive'),table=el('table','table table-sm'),head=el('thead'),hr=el('tr');headers.forEach(x=>hr.append(el('th','',x)));head.append(hr);table.append(head);const b=el('tbody');for(const row of rows){const tr=el('tr');row.forEach(x=>tr.append(el('td','',String(x??'—'))));b.append(tr);}table.append(b);wrap.append(table);root.append(wrap);};
+ tab(['Estrato','Desde (m)','Hasta (m)','Espesor (m)','Descripción','Color','Humedad'],v.perfil.map(r=>[r.codigo,r.desde_m,r.hasta_m,Number(r.espesor_m.toFixed(4)),r.descripcion,r.color,r.humedad]));
+ tab(['Muestra','Estrato','Desde (m)','Hasta (m)','ID laboratorio'],t.muestras.map(m=>[m.codigo,m.estrato,m.desde_m,m.hasta_m,m.muestra_id]));
+ tab(['Fecha','Hora','Napa','Profundidad (m)','Observaciones'],t.napa.map(w=>[w.fecha,w.hora,w.estado,w.profundidad_m,w.observaciones]));
+ for(const a of v.avisos||[])root.append(el('p','small text-secondary',a));
+}
+function expLock(on){expBusy=on;for(const e of $('explorationForm').querySelectorAll('input,select,button'))e.disabled=on||!!expUUID&&!['explorationNew','explorationList','explorationSave'].includes(e.id);$('explorationSave').disabled=on||expSaved;}
+async function expRun(write){
+ if(expBusy||expSaved||(!write&&expUUID))return;
+ if(!expUUID&&!$('explorationForm').reportValidity())return;
+ if(write&&!confirm('Guardar como borrador ficticio de prueba. ¿Continuar?'))return;
+ if(write)expUUID=expUUID||crypto.randomUUID();
+ expLock(true);try{const v=await api('/ensayos-tecnicos/exploracion',{accion:write?'guardar':'previsualizar',entrada:expInput(),client_uuid:expUUID});
+ if(write){expSaved=true;expStatus('Calicata '+v.id+' guardada. Recuperar por OT para ver el registro.');}
+ else{$('explorationOutput').replaceChildren();expProfile(v,$('explorationOutput'));expStatus('Perfil preliminar listo.');}
+ }catch(e){expStatus(e.message+(write?' — conserva los datos para reintentar o verifica la OT antes de comenzar otro registro.':''));}finally{expLock(false);}
+}
+$('explorationForm').onsubmit=e=>{e.preventDefault();expRun(false);};
+$('explorationForm').addEventListener('input',expClear);
+$('explorationSave').onclick=()=>expRun(true);
+$('explorationNew').onclick=()=>{if(expBusy||!confirm('Reiniciar calicata. Si hubo un intento de guardado, verifica la OT antes de duplicarla. ¿Continuar?'))return;expUUID=null;expSaved=false;expRender();expLock(false);expStatus('Nueva calicata.');};
+$('explorationList').onclick=async()=>{if(expBusy)return;const ot=$('explorationFields').querySelector('[data-field="ot_id"]').value;expLock(true);try{const v=await api('/ensayos-tecnicos/exploracion',{accion:'listar',ot_id:ot});const root=$('explorationOutput');root.replaceChildren();for(const r of v.exploraciones)expProfile(r,root);expStatus(v.exploraciones.length+' calicatas recuperadas.');}catch(e){expStatus(e.message);}finally{expLock(false);}};
+
 (async()=>{try{const s=await api('/session',{});if(!s.autenticado||s.rol!=='administrador')throw Error('Acceso de administrador de pruebas requerido');csrf=s.csrf;
  const v=await api('/ensayos-tecnicos/definiciones');defs=v.definiciones;for(const d of defs){const o=el('option','',d.nombre);o.value=d.id;$('definition').append(o);}
- $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);
+ $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);expInit(v.exploracion,v.guardado_habilitado);
  }catch(e){notice(e.message+' — ingresa desde el sistema existente.');}})();
 })();

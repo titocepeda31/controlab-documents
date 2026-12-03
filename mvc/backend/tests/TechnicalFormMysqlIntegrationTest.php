@@ -104,4 +104,17 @@ try{$model->fieldBatch('S15',$cc,$rr,1,true);throw new LogicException('Código e
 verify((int)$p->query("SELECT COUNT(*) FROM lab_puntos_control")->fetchColumn()===14,'rollback atómico');
 $rr[1]['punto']['codigo']='CONO-2';$cone=$model->fieldBatch('S15',$cc,$rr,1,true);
 verify(abs($cone['controles'][0]['resultados']['densidad_relativa_pct']-66.6666666667)<1e-6,'DR de punto');
+require_once __DIR__.'/ExploracionTest.php';
+$p->exec(file_get_contents(__DIR__.'/../../database/crear_exploraciones.sql'));
+$p->exec("INSERT INTO lab_materiales(id,obra_id,nombre,creado_por) VALUES(2,1,'Grava ficticia',1)");
+$p->exec("INSERT INTO lab_muestras(id,material_id,codigo,fecha,creado_por) VALUES(2,2,'M-CI-2','2026-12-02',1)");
+$ex=exInput();$uuid='40000000-0000-4000-8000-000000000001';
+$exSaved=$model->saveExploration($ex,1,$uuid);$exAgain=$model->saveExploration($ex,1,$uuid);
+verify($exAgain['repetido']&&$exAgain['id']===$exSaved['id'],'idempotencia calicata');
+$rec=$model->explorationResults(1);
+verify(count($rec)===1&&count($rec[0]['muestras_vinculadas'])===2&&$rec[0]['muestras_vinculadas'][1]['material_id']===2,'distintos materiales');
+verify(str_starts_with($p->query("SELECT datos FROM lab_exploraciones")->fetchColumn(),'enc:v1:'),'cifrado calicata');
+$bad=$ex;$bad['campos']['codigo']='CAL-02';$bad['tablas']['muestras'][0]['muestra_id']=999;
+try{$model->saveExploration($bad,1,'40000000-0000-4000-8000-000000000002');throw new LogicException('Muestra inexistente');}catch(InvalidArgumentException){}
+verify((int)$p->query("SELECT COUNT(*) FROM lab_exploraciones")->fetchColumn()===1,'rollback exploración');
 echo "OK MariaDB: persistencia cifrada, recarga, idempotencia, conflicto y rollback\n";
