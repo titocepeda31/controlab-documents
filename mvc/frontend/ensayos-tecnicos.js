@@ -519,10 +519,72 @@ async function drFind(next=false){
  }catch(e){drStatus(e.message);}finally{drBusy=false;drButtons();}
 }
 const drNumber=v=>v==null?'—':Number(v).toLocaleString('es-CL',{maximumFractionDigits:2});
+
+function reportSvg(label,w=800,h=340){
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+ svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.setAttribute('role','img');svg.setAttribute('aria-label',label);svg.classList.add('report-vector');
+ const add=(tag,attrs={},txt)=>{const e=document.createElementNS(ns,tag);for(const [k,x] of Object.entries(attrs))e.setAttribute(k,String(x));if(txt!==undefined)e.textContent=txt;svg.append(e);return e;};
+ add('title',{},label);add('rect',{x:0,y:0,width:w,height:h,fill:'#fff'});return {svg,add};
+}
+const graphColors=['#173e65','#9d481a','#22674d','#744a8b'],graphDash=['','7 3','2 3','10 3 2 3'];
+function graphTick(x){return Number(x).toLocaleString('es-CL',{maximumSignificantDigits:5});}
+function reportGraph(g){
+ const {svg,add}=reportSvg(g.titulo+' — '+g.eje_y+' / '+g.eje_x);
+ const markers=g.marcadores||[],all=g.series.flatMap(s=>s.puntos).concat(markers),tx=x=>g.log_x?Math.log10(x):x;
+ let lo=Math.min(...all.map(p=>tx(p.x))),hi=Math.max(...all.map(p=>tx(p.x))),y0=Math.min(...all.map(p=>p.y)),y1=Math.max(...all.map(p=>p.y));
+ if(g.log_x){lo=Math.floor(lo);hi=Math.ceil(hi);}
+ if(hi===lo){lo-=.5;hi+=.5;}
+ if(g.limites_y){[y0,y1]=g.limites_y;}else{const pad=Math.max(.01,(y1-y0)*.08,Math.abs(y1)*.0001);y0-=pad;y1+=pad;}
+ const L=90,R=770,T=33,B=282,X=x=>L+(R-L)*(tx(x)-lo)/(hi-lo),Y=y=>B-(B-T)*(y-y0)/(y1-y0);
+ const text=(x,y,t,anchor='start',size=12)=>add('text',{x,y,'font-size':size,'text-anchor':anchor,fill:'#222'},t);
+ text(L,20,g.eje_y);
+ for(let i=0;i<=5;i++){const val=y0+(y1-y0)*i/5,y=Y(val);add('line',{x1:L,y1:y,x2:R,y2:y,stroke:'#d3d8dd'});text(L-7,y+4,graphTick(val),'end',11);}
+ if(g.log_x){
+ for(let p=lo;p<=hi;p++){const a=10**p;for(const k of [1,2,5]){const val=a*k;if(tx(val)>hi)continue;const x=X(val);add('line',{x1:x,x2:x,y1:T,y2:B,stroke:k===1?'#c2c9d0':'#e5e8ec'});if(k===1||hi-lo<=4)text(x,B+17,graphTick(val),'middle',10);}}
+ }else for(let i=0;i<=5;i++){const val=lo+(hi-lo)*i/5,x=X(val);add('line',{x1:x,x2:x,y1:T,y2:B,stroke:'#e1e5e9'});text(x,B+17,graphTick(val),'middle',11);}
+ add('rect',{x:L,y:T,width:R-L,height:B-T,fill:'none',stroke:'#424b53'});
+ g.series.forEach((s,i)=>{const color=graphColors[i%4],dash=graphDash[i%4];
+ if(s.puntos.length>1)add('polyline',{points:s.puntos.map(p=>X(p.x)+','+Y(p.y)).join(' '),fill:'none',stroke:color,'stroke-width':2.2,'stroke-dasharray':dash});
+ s.puntos.forEach(p=>add('circle',{cx:X(p.x),cy:Y(p.y),r:3,fill:color}));});
+ for(const p of markers){const x=X(p.x),y=Y(p.y);add('polygon',{points:(x-6)+','+y+' '+x+','+(y-6)+' '+(x+6)+','+y+' '+x+','+(y+6),fill:'#fff',stroke:'#111','stroke-width':2});}
+ text((L+R)/2,323,g.eje_x,'middle',13);
+ const root=el('figure','report-chart');root.append(svg);const legend=el('figcaption','small');
+ g.series.forEach((s,i)=>{const span=el('span','me-3',String(i+1)+'. '+s.nombre+' · '+(['continua','segmentada','punteada','mixta'][i%4]));span.style.color=graphColors[i%4];legend.append(span);});
+ for(const m of markers)legend.append(el('p','','◇ '+m.nombre+': '+graphTick(m.x)+' / '+graphTick(m.y)));
+ root.append(legend,el('p','small',g.nota));return root;
+}
+function reportProfile(p){
+ const {svg,add}=reportSvg('Perfil estratigráfico proporcional — tramo '+p.tramo,800,340);
+ const top=35,bottom=302,Y=d=>top+(bottom-top)*(d-p.desde_m)/(p.hasta_m-p.desde_m);
+ const text=(x,y,t,anchor='start')=>add('text',{x,y,'font-size':12,'text-anchor':anchor,fill:'#222'},t);
+ text(15,20,'Profundidad (m)');
+ p.estratos.forEach((r,i)=>{const y=Y(r.desde_m),h=Y(r.hasta_m)-y;add('rect',{x:110,y,width:145,height:h,fill:i%2?'#dce1e5':'#aebbc4',stroke:'#384550'});
+ if(h>=14)text(182,y+h/2+4,'E'+(i+1),'middle');});
+ for(let i=0;i<=5;i++){const d=p.desde_m+(p.hasta_m-p.desde_m)*i/5,y=Y(d);add('line',{x1:95,x2:110,y1:y,y2:y,stroke:'#444'});text(90,y+4,graphTick(d),'end');}
+ for(const m of p.muestras){const a=Y(m.desde_m),b=Y(m.hasta_m);add('line',{x1:270,x2:270,y1:a,y2:b,stroke:'#9d481a','stroke-width':3});add('circle',{cx:270,cy:(a+b)/2,r:3,fill:'#9d481a'});}
+ for(const w of p.napa_observada){const y=Y(w.profundidad_m);add('line',{x1:105,x2:290,y1:y,y2:y,stroke:'#173e65','stroke-width':2,'stroke-dasharray':'7 4'});}
+ text(325,50,'Tramo '+p.tramo+': '+graphTick(p.desde_m)+'–'+graphTick(p.hasta_m)+' m');
+ p.estratos.forEach((r,i)=>text(325,77+i*25,'E'+(i+1)+' · '+graphTick(r.desde_m)+' a '+graphTick(r.hasta_m)+' m'));
+ text(325,245,'Naranja: intervalo de muestra.');
+ text(325,266,'Azul discontinuo: napa observada.');
+ text(325,287,'Rellenos esquemáticos, no simbología normativa.');
+ const root=el('figure','report-chart');root.append(svg);
+ for(const [i,r] of p.estratos.entries())root.append(el('p','small','E'+(i+1)+' · '+r.codigo+' · '+graphTick(r.desde_m)+'–'+graphTick(r.hasta_m)+' m · Color declarado: '+r.color));
+ root.append(el('p','small','Las descripciones completas, identificación de muestras y fechas de napa se conservan en las tablas del mismo informe. No observar napa no demuestra ausencia de agua.'));
+ return root;
+}
+function reportVisualPage(v,p){
+ const r=p.origen_grafico,sheet=el('article','density-report-sheet');
+ sheet.append(el('p','density-report-mark',v.leyenda),el('h3','',p.seccion==='perfil'?'Perfil de estratigrafía':p.grafico.titulo),el('p','',drHeader(p.encabezado)),el('p','','Página '+p.pagina+' de '+p.total_paginas+' | '+r.identificacion+' · '+r.fecha+' | '+(p.seccion==='perfil'?'Exploración':'Resultado')+' #'+r.id+' v'+r.version+' · Revisión #'+r.revision.evento_id));
+ if(r.es_antecedente)sheet.append(el('p','','Antecedente: OT '+(r.ot_origen??'sin vínculo')+' — '+r.justificacion));
+ sheet.append(p.seccion==='perfil'?reportProfile(p.perfil):reportGraph(p.grafico));
+ if(p.fin_informe)sheet.append(el('p','density-report-mark','FIN DEL INFORME PRELIMINAR — NO VÁLIDO'));return sheet;
+}
+
 function drRender(v){
  const root=$('densityReportOutput');root.replaceChildren();
  for(const p of v.paginas){
- if(p.seccion==='laboratorio'){root.append(lrRender(v,p));continue;}if(p.seccion==='complementario'){root.append(extraRender(v,p));continue;}
+ if(p.seccion==='grafico'||p.seccion==='perfil'){root.append(reportVisualPage(v,p));continue;}if(p.seccion==='laboratorio'){root.append(lrRender(v,p));continue;}if(p.seccion==='complementario'){root.append(extraRender(v,p));continue;}
  const sheet=el('article','density-report-sheet');sheet.append(el('p','density-report-mark',v.leyenda),el('h3','','Densidades en terreno — '+((p.metodo||v.metodo)==='S14'?'Método nuclear':'Cono de arena')),el('p','',drHeader(p.encabezado)),el('p','','Generado UTC: '+v.generado_utc+' | Página '+p.pagina+' de '+p.total_paginas+' | Controles: '+v.cantidad));
  const table=el('table'),head=el('thead'),hr=el('tr');
  for(const label of ['Control / fecha','Ubicación, estructura y capa','Material y procedencia','Densidades kg/m³ / humedad %','Referencia / resultado %','Trazabilidad'])hr.append(el('th','',label));head.append(hr);table.append(head);const tbody=el('tbody');

@@ -243,13 +243,23 @@ foreach([$g['id'],$cbrSource,$cbrId] as $rId){$rv=$model->reviewDetail('resultad
 $labIds=[$g['id'],$cbrId,$extreme['S11'],$extreme['S12']];
 try{$model->composedReport(1,$labIds,$ids);throw new LogicException('Antecedente sin justificación');}catch(InvalidArgumentException){}
 $combined=$model->composedReport(1,$labIds,$ids,'Antecedentes de misma obra ficticia, selección explícita');
-verify($combined['cantidad']===18&&count($combined['paginas'])===7,'composición 4 ensayos + 14 controles');
-verify($combined['paginas'][0]['seccion']==='laboratorio'&&$combined['paginas'][1]['metodo']==='S13'&&count($combined['paginas'][4]['controles'])===6&&$combined['paginas'][6]['fin_informe']===true,'secciones y numeración global');
+verify($combined['cantidad']===18&&count($combined['paginas'])===10,'composición 4 ensayos + 14 controles + 3 gráficos');
+verify($combined['paginas'][0]['seccion']==='laboratorio'&&$combined['paginas'][2]['metodo']==='S13'&&count($combined['paginas'][7]['controles'])===6&&$combined['paginas'][9]['fin_informe']===true,'secciones y numeración global');
 verify($combined['paginas'][0]['ensayo']['es_antecedente']===true&&$combined['paginas'][0]['ensayo']['ot_origen']===null,'sin atribución falsa a OT');
 verify(count(array_filter($model->labReportCandidates(1)['ensayos'],fn($x)=>$x['elegible']))>=4,'candidatos laboratorio');
 verify(count($model::reportCatalog())===19,'catálogo de 19 tipos');
 $typed=$model->composedReport(1,[$g['id'],$cbrId],$ids,'CI',[],[$exSaved['id']],'I09');
 verify($typed['tipo_informe']['id']==='I09'&&$typed['paginas'][count($typed['paginas'])-1]['fin_informe']===true,'combinación estratigrafía');
+$graphs=array_values(array_filter($combined['paginas'],fn($p)=>$p['seccion']==='grafico'));
+verify(count($graphs)===3&&$graphs[0]['grafico']['log_x']===true&&$graphs[0]['grafico']['limites_y']===[0,100],'granulometría logarítmica');
+$granGraph=$graphs[0]['grafico']['series'][0]['puntos'];verify($granGraph[0]['x']==.08&&abs($granGraph[0]['y']-12)<1e-9,'valores granulométricos exactos');
+verify($graphs[2]['grafico']['marcadores'][0]['y']===$combined['paginas'][2]['ensayo']['resultados']['cbr_objetivo'],'CBR objetivo conservado');
+verify($graphs[0]['origen_grafico']['hash']===$combined['paginas'][0]['ensayo']['hash'],'trazabilidad gráfico');
+$proctorReport=$model->composedReport(1,[$cbrSource],[],'CI');
+verify(count($proctorReport['paginas'])===2&&$proctorReport['paginas'][1]['grafico']['marcadores'][0]['y']===$proctorReport['paginas'][0]['ensayo']['pico_estimado']['densidad_seca_kg_m3'],'máximo Proctor conservado');
+$profile=array_values(array_filter($typed['paginas'],fn($p)=>$p['seccion']==='perfil'));
+verify(count($profile)===1&&$profile[0]['perfil']['desde_m']==0&&$profile[0]['perfil']['hasta_m']==$profile[0]['perfil']['profundidad_total_m'],'perfil proporcional');
+verify(count(array_filter($typed['paginas'],fn($p)=>$p['fin_informe']))===1,'fin global único');
 try{$model->composedReport(1,[$g['id']],[],'CI',[],[],'I02');throw new LogicException('Tipo incompleto');}catch(InvalidArgumentException){}
 try{$model->composedReport(1,[$extreme['S11']],[],'CI',[],[],'I01');throw new LogicException('Extremos incompletos');}catch(InvalidArgumentException){}
 verify($model->composedReport(1,[$extreme['S11'],$extreme['S12']],[],'CI',[],[],'I01')['cantidad']===2,'par extremos');
