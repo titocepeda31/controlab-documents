@@ -210,7 +210,7 @@ function fieldBuild(){
   const section=el('details','border rounded p-3 mb-2');section.open=i===0;section.append(el('summary','fw-bold','Control '+(i+1)));
   const point=el('div','row g-2 mt-2');point.dataset.group='punto';fmake(fieldSchema.punto,point);
   const m=el('div','row g-2 mt-2');m.dataset.group='mediciones';fmake(fieldSchema[$('fieldMethod').value],m);section.append(point,m);root.append(section);
- }$('fieldOutput').replaceChildren();
+ }fieldReferenceUI();$('fieldOutput').replaceChildren();
 }
 function fieldInit(schema,enabled){
  fieldSchema=schema;fieldEnabled=enabled;fmake(schema.comunes,$('fieldCommon'));
@@ -218,13 +218,48 @@ function fieldInit(schema,enabled){
  $('fieldCommon').querySelector('[data-field="referencia"]').value='sin_referencia';
  $('fieldSave').hidden=!enabled;$('fieldList').hidden=!enabled;$('fieldWorkspace').hidden=false;fieldBuild();
 }
+
+function fieldReferenceUI(){
+ const root=$('fieldCommon'),type=root.querySelector('[data-field="referencia"]')?.value;
+ if(!type)return;
+ const revised=['proctor_revisado','relativa_revisada'].includes(type);
+ $('fieldRefPicker').hidden=!revised||!fieldEnabled;
+ for(const key of ['referencia_revisada_id','aplicabilidad','proctor_id','dmin_id','dmax_id']){
+    const visible=key==='referencia_revisada_id'||key==='aplicabilidad'?revised:key==='proctor_id'?type==='proctor':type==='relativa';
+    for(const e of $('fieldForm').querySelectorAll('[data-field="'+key+'"]')){
+      e.closest('label').hidden=!visible;if(!visible&&!fieldFrozen)e.value='';
+      if(key==='referencia_revisada_id')e.setAttribute('list','fieldRefOptions');
+    }
+ }
+}
+function clearFieldReferences(){
+ $('fieldRefOptions').replaceChildren();$('fieldRefSummary').replaceChildren();
+ for(const e of $('fieldForm').querySelectorAll('[data-field="referencia_revisada_id"]'))e.value='';
+}
+$('fieldFindRefs').onclick=async()=>{
+ if(fieldBusy||fieldFrozen)return;
+ const root=$('fieldCommon'),get=k=>root.querySelector('[data-field="'+k+'"]').value;
+ const ot=get('ot_id'),mat=get('material_id'),type=get('referencia');
+ if(!ot||!mat){fstatus('Indica OT y material antes de buscar.');return;}
+ fieldLock(true);
+ try{
+ const v=await api('/ensayos-tecnicos/terreno',{accion:'referencias',ot_id:ot,material_id:mat,metodo_referencia:type==='proctor_revisado'?'proctor':'relativa'});
+ if(get('ot_id')!==ot||get('material_id')!==mat||get('referencia')!==type)return;
+ const list=$('fieldRefOptions'),summary=$('fieldRefSummary');list.replaceChildren();summary.replaceChildren();
+ for(const r of v.referencias){const desc=Object.entries(r.valores).map(([k,x])=>k+' '+x).join(' / ')+' · fuentes '+r.fuentes.map(s=>'#'+s.resultado_id+' v'+s.version).join(', ');
+ const o=el('option');o.value=String(r.id);o.label=desc;list.append(o);
+ const line=el('div','d-flex gap-2 align-items-center mb-1');line.append(el('span','', '#'+r.id+' · '+desc));const b=el('button','btn btn-sm btn-outline-primary','Usar común');b.type='button';b.onclick=()=>{if(fieldFrozen||fieldBusy)return;root.querySelector('[data-field="referencia_revisada_id"]').value=String(r.id);$('fieldOutput').replaceChildren();fstatus('Referencia común #'+r.id+' seleccionada.');};line.append(b);summary.append(line);}
+ fstatus(v.referencias.length+' referencias revisadas disponibles; '+v.excluidas+' excluidas. Máximo '+v.limite+'.');
+ }catch(e){fstatus(e.message);}finally{fieldLock(false);}
+};
+
 function fieldInput(){
  return {metodo:$('fieldMethod').value,comunes:read($('fieldCommon')),controles:[...$('fieldRows').children].map((r,i)=>({punto:read(r.querySelector('[data-group="punto"]')),mediciones:read(r.querySelector('[data-group="mediciones"]')),client_uuid:fieldUuids[i]}))};
 }
 function fieldShow(v){
  const output=$('fieldOutput');output.replaceChildren(el('h3','',v.guardado?'Controles guardados':'Resultados preliminares / recuperados'));
- const wrap=el('div','table-responsive');const table=el('table','table table-sm');const head=el('thead');const h=el('tr');for(const x of ['Control','Ubicación','Estructura','Capa','Material','Procedencia','H (%)','D. húmeda (kg/m³)','D. seca (kg/m³)','Compactación (%)','DR (%)','Registro'])h.append(el('th','',x));head.append(h);table.append(head);const b=el('tbody');
- for(const r of v.controles){const p=r.contexto.punto,d=r.resultados,tr=el('tr');for(const x of [p.codigo,p.ubicacion,p.estructura,p.capa,r.contexto.material?.nombre,r.contexto.material?.procedencia,d.humedad_pct,d.dch_kg_m3,d.dcs_kg_m3,d.compactacion_pct,d.densidad_relativa_pct,r.id])tr.append(el('td','',x==null?'—':typeof x==='number'?x.toLocaleString('es-CL',{maximumFractionDigits:3}):String(x)));b.append(tr);
+ const wrap=el('div','table-responsive');const table=el('table','table table-sm');const head=el('thead');const h=el('tr');for(const x of ['Control','Ubicación','Estructura','Capa','Material','Procedencia','H (%)','D. húmeda (kg/m³)','D. seca (kg/m³)','Compactación (%)','DR (%)','Referencia revisada','Registro'])h.append(el('th','',x));head.append(h);table.append(head);const b=el('tbody');
+ for(const r of v.controles){const p=r.contexto.punto,d=r.resultados,tr=el('tr');for(const x of [p.codigo,p.ubicacion,p.estructura,p.capa,r.contexto.material?.nombre,r.contexto.material?.procedencia,d.humedad_pct,d.dch_kg_m3,d.dcs_kg_m3,d.compactacion_pct,d.densidad_relativa_pct,r.referencia_revisada?.id,r.id])tr.append(el('td','',x==null?'—':typeof x==='number'?x.toLocaleString('es-CL',{maximumFractionDigits:3}):String(x)));b.append(tr);
  for(const msg of r.avisos||[])output.append(el('p','small text-secondary',p.codigo+': '+msg));}table.append(b);wrap.append(table);output.prepend(wrap);
 }
 function fieldLock(on){fieldBusy=on;for(const e of $('fieldForm').querySelectorAll('input,select,button'))if(e.id!=='fieldNew')e.disabled=on||fieldFrozen&&!['fieldSave','fieldList'].includes(e.id);$('fieldNew').disabled=on;$('fieldSave').disabled=on||fieldSaved;}
@@ -243,7 +278,7 @@ $('fieldForm').onsubmit=e=>{e.preventDefault();fieldRun(false);};
 $('fieldSave').onclick=()=>fieldRun(true);
 $('fieldNew').onclick=()=>{if(fieldBusy)return;if(!confirm('Reiniciar lote. Si hubo un intento de guardado, verifica la OT antes de duplicar registros. ¿Continuar?'))return;fieldFrozen=false;fieldSaved=false;fieldUuids=[];$('fieldRows').replaceChildren();fieldLock(false);fieldBuild();fstatus('Nuevo lote; antecedentes comunes conservados.');};
 $('fieldList').onclick=async()=>{if(fieldBusy)return;const ot=$('fieldCommon').querySelector('[data-field="ot_id"]').value;fieldLock(true);try{fieldShow(await api('/ensayos-tecnicos/terreno',{accion:'listar',ot_id:ot}));fstatus('Controles de la OT recuperados.');}catch(e){fstatus(e.message);}finally{fieldLock(false);}};
-$('fieldForm').addEventListener('input',()=>{if(!fieldFrozen)$('fieldOutput').replaceChildren();});
+$('fieldForm').addEventListener('input',e=>{if(!fieldFrozen){$('fieldOutput').replaceChildren();if(e.target.closest('#fieldCommon')&&['ot_id','material_id','referencia'].includes(e.target.dataset.field)){clearFieldReferences();fieldReferenceUI();}}});
 
 
 let expSchema=null,expUUID=null,expBusy=false,expSaved=false;

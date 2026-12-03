@@ -60,6 +60,13 @@ final class TechnicalFormController {
         $u=Security::requireRole('administrador');Security::csrf($r);$a=Http::jsonBody($r);
         $enabled=($this->config['technical_forms_test_write']??false)===true;
         $model=new \Demo\Models\TechnicalFormRecord($this->db);
+        if(($a['accion']??null)==='referencias'){
+            if(!$enabled)throw new RuntimeException('Solo entorno de pruebas',403);
+            $ot=filter_var($a['ot_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            $mat=filter_var($a['material_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            if($ot===false||$mat===false||!is_string($a['metodo_referencia']??null))throw new InvalidArgumentException('Completa OT, material y método');
+            return Http::json($s,$model->fieldReferenceCandidates($ot,$mat,$a['metodo_referencia']));
+        }
         if(($a['accion']??null)==='listar'){
             if(!$enabled)throw new RuntimeException('Solo entorno de pruebas',403);
             $ot=filter_var($a['ot_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
