@@ -639,6 +639,76 @@ final class TechnicalFormRecord {
         }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
     }
 
+
+    // CL-012.1: composición transitoria; no toca informes legados, correlativos ni firmas.
+    private function reportOrder(int $ot,bool $lock=false):array{
+        $p=$this->db->connection();
+        $q=$p->prepare("SELECT o.id,o.numero_ot,o.cliente,o.obra,o.destino,o.comuna,o.estado,v.obra_id,b.empresa_id,e.razon_social FROM ot_ordenes o JOIN ot_obra_vinculos v ON v.ot_id=o.id JOIN obras b ON b.id=v.obra_id JOIN empresas e ON e.id=b.empresa_id WHERE o.id=? AND o.estado<>'cancelada'".($lock?' FOR UPDATE':''));
+        $q->execute([$ot]);$row=$q->fetch();
+        if(!$row)throw new InvalidArgumentException('OT activa vinculada a empresa y obra requerida');
+        return ['ot_id'=>(int)$row['id'],'numero_ot'=>$row['numero_ot'],'cliente_ot'=>$row['cliente'],'obra_ot'=>$row['obra'],'direccion_ot'=>$row['destino'],'comuna_ot'=>$row['comuna'],'obra_id'=>(int)$row['obra_id'],'empresa_id'=>(int)$row['empresa_id'],'empresa_actual'=>$row['razon_social']];
+    }
+    private function reportDensity(int $id,int $ot,array $header,bool $lock):array{
+        $p=$this->db->connection();
+        $q=$p->prepare("SELECT r.id,e.id AS ejecucion_id,e.ensayo_codigo,e.fecha,pc.id AS punto_id,pc.codigo,pc.material_id,m.obra_id FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id JOIN lab_puntos_control pc ON pc.id=e.punto_id JOIN lab_materiales m ON m.id=pc.material_id WHERE r.id=? AND pc.ot_id=? AND e.ensayo_codigo IN ('S14','S15')".($lock?' FOR UPDATE':''));
+        $q->execute([$id,$ot]);$row=$q->fetch();
+        if(!$row||(int)$row['obra_id']!==$header['obra_id'])throw new InvalidArgumentException('Control no pertenece a esta OT/obra');
+        $r=$this->reviewRecord('resultado',$id,$lock);$v=$r['contenido'];
+        if($r['registro']['estado']!=='borrador'||$r['revision']!=='aprobado_piloto'||($v['requiere_repeticion']??false)===true)
+            throw new RuntimeException('Control #'.$id.' no tiene revisión piloto vigente',409);
+        $q=$p->prepare('SELECT MAX(version) FROM lab_resultados WHERE ejecucion_id=?');$q->execute([(int)$row['ejecucion_id']]);
+        if((int)$q->fetchColumn()!==(int)$r['registro']['version'])throw new RuntimeException('Control #'.$id.' tiene versión posterior',409);
+        $dep=$this->dependencyStatus($r,$lock);
+        if($dep['estado']!=='vigente')throw new RuntimeException('Control #'.$id.': '.$dep['motivo'],409);
+        $ctx=$v['contexto'];$c=$ctx['comunes'];$point=$ctx['punto'];$mat=$ctx['material'];$result=$v['resultados'];$ref=$v['referencia_revisada'];
+        if(($v['definicion_id']??null)!==$row['ensayo_codigo'].'-campo-piloto-v1'||(int)$c['ot_id']!==$ot||(int)$mat['id']!==(int)$row['material_id']||(int)$mat['obra_id']!==$header['obra_id']||$point['codigo']!==$row['codigo']||$c['fecha']!==$row['fecha'])
+            throw new RuntimeException('Contexto histórico no coincide con control #'.$id,409);
+        // No mezclar porcentajes de compactación y densidad relativa.
+        $method=$ref['metodo'];
+        foreach(['dch_kg_m3','dcs_kg_m3','humedad_pct',$method==='proctor'?'compactacion_pct':'densidad_relativa_pct'] as $k)
+            if(!is_numeric($result[$k]??null)||!is_finite((float)$result[$k]))throw new RuntimeException('Resultado incompleto #'.$id,409);
+        $review=$r['historial'][0];
+        return ['resultado_id'=>$id,'version'=>(int)$r['registro']['version'],'hash'=>$r['hash'],'punto_id'=>(int)$row['punto_id'],'codigo'=>$row['codigo'],'metodo'=>$row['ensayo_codigo'],'fecha'=>$row['fecha'],'contexto'=>$ctx,'resultados'=>$result,
+            'referencia'=>['id'=>$ref['id'],'origen'=>$ref['origen']??'propio','metodo'=>$method,'valores'=>$ref['valores'],'fuentes'=>$ref['fuentes']??[],'documento'=>$ref['documento_original']??null],
+            'revision'=>['evento_id'=>(int)$review['id'],'actor_id'=>(int)$review['actor_id'],'fecha'=>$review['creado_el']],'avisos'=>$v['avisos']??[]];
+    }
+    public function densityReportCandidates(int $ot,int $after=0):array{
+        $this->reviewReady();$this->revocationReady();$header=$this->reportOrder($ot);
+        $p=$this->db->connection();
+        $q=$p->prepare("SELECT r.id,r.datos,r.version,e.ensayo_codigo,pc.codigo FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id JOIN lab_puntos_control pc ON pc.id=e.punto_id WHERE pc.ot_id=? AND r.id>? AND r.estado='borrador' AND e.ensayo_codigo IN ('S14','S15') ORDER BY r.id LIMIT 101");
+        $q->execute([$ot,$after]);$rows=$q->fetchAll();$more=count($rows)>100;$rows=array_slice($rows,0,100);$cursor=$after;$out=[];
+        foreach($rows as $row){
+            $cursor=(int)$row['id'];if(!is_string($row['datos'])||!\Demo\Core\ReportCrypto::isEncrypted($row['datos']))continue;
+            $v=json_decode($this->db->reportCrypto()->decryptBytes($cursor,$row['datos'],'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
+            if(($v['alcance']??null)!=='piloto_no_validado')continue;
+            try{$record=$this->reportDensity($cursor,$ot,$header,false);$out[]=['id'=>$cursor,'version'=>$record['version'],'codigo'=>$record['codigo'],'metodo'=>$record['metodo'],'fecha'=>$record['fecha'],'material'=>$record['contexto']['material']['nombre'],'elegible'=>true];}
+            catch(InvalidArgumentException $e){$out[]=['id'=>$cursor,'version'=>(int)$row['version'],'codigo'=>$row['codigo'],'metodo'=>$row['ensayo_codigo'],'elegible'=>false,'motivo'=>$e->getMessage()];}
+            catch(RuntimeException $e){if($e->getCode()!==409)throw $e;$out[]=['id'=>$cursor,'version'=>(int)$row['version'],'codigo'=>$row['codigo'],'metodo'=>$row['ensayo_codigo'],'elegible'=>false,'motivo'=>$e->getMessage()];}
+        }
+        return ['encabezado'=>$header,'controles'=>$out,'siguiente'=>$more?$cursor:null,'emision_oficial'=>false];
+    }
+    public function densityReport(int $ot,array $ids):array{
+        $this->reviewReady();$this->revocationReady();
+        if(!array_is_list($ids)||count($ids)<1||count($ids)>60)throw new InvalidArgumentException('Selecciona de 1 a 60 controles');
+        $selected=[];foreach($ids as $value){$id=filter_var($value,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);if($id===false||isset($selected[$id]))throw new InvalidArgumentException('IDs inválidos o repetidos');$selected[$id]=true;}
+        $p=$this->db->connection();$p->beginTransaction();
+        try{
+            $header=$this->reportOrder($ot,true);$records=[];$points=[];$method=null;$mode=null;
+            // El orden de selección es el orden de impresión, no se reordena por fecha.
+            foreach(array_keys($selected) as $id){
+                $r=$this->reportDensity($id,$ot,$header,true);
+                if(isset($points[$r['punto_id']]))throw new InvalidArgumentException('Punto de control repetido');
+                $points[$r['punto_id']]=true;$method??=$r['metodo'];$mode??=$r['referencia']['metodo'];
+                if($method!==$r['metodo']||$mode!==$r['referencia']['metodo'])throw new InvalidArgumentException('Agrupa un solo método de ensayo y tipo de referencia por informe');
+                $records[]=$r;
+            }
+            $chunks=array_chunk($records,6);$pages=[];$total=count($chunks);
+            foreach($chunks as $i=>$rows)$pages[]=['pagina'=>$i+1,'total_paginas'=>$total,'encabezado'=>$header,'controles'=>$rows,'fin_informe'=>$i===$total-1];
+            $p->commit();
+            return ['plantilla'=>'densidades-preliminar-v1','leyenda'=>'BORRADOR DE PRUEBA — NO VÁLIDO','emision_oficial'=>false,'cantidad'=>count($records),'metodo'=>$method,'tipo_referencia'=>$mode,'generado_utc'=>gmdate('Y-m-d H:i:s'),'paginas'=>$pages];
+        }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
+    }
+
     public function save(int $sample,string $date,string $uuid,int $actor,string $definition,array $input): array {
         $payload=TechnicalForm::calculate($definition,$input);
         if($definition===TechnicalForm::CBR){

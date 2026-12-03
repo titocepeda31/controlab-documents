@@ -2,7 +2,24 @@
 <html lang="es-CL"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>Motor de ensayos técnicos — piloto</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/core@1.0.0/dist/css/tabler.min.css">
-<link rel="stylesheet" href="./assets/css/app.css"></head>
+<link rel="stylesheet" href="./assets/css/app.css"><style>
+.density-report-sheet{border:1px solid #cbd5e1;background:#fff;color:#111;padding:12px;margin:12px 0;overflow-wrap:anywhere}
+.density-report-sheet table{width:100%;border-collapse:collapse;font-size:11px;table-layout:fixed}
+.density-report-sheet td,.density-report-sheet th{border:1px solid #555;padding:4px;vertical-align:top}
+.density-report-sheet h3{font-size:16px;margin:6px 0}
+.density-report-sheet p{font-size:12px;margin:4px 0}
+.density-report-mark{font-weight:bold;border:2px solid #333;text-align:center;padding:5px}
+@media print{
+ @page{size:A4 landscape;margin:12mm}
+ body.density-report-print main> :not(#densityReportWorkspace){display:none!important}
+ body.density-report-print main{max-width:none!important;padding:0!important}
+ body.density-report-print #densityReportWorkspace{border:0!important;padding:0!important;margin:0!important;display:block!important}
+ body.density-report-print #densityReportWorkspace> :not(#densityReportOutput){display:none!important}
+ body.density-report-print .density-report-sheet{border:0;padding:0;margin:0;break-after:page;page-break-after:always}
+ body.density-report-print .density-report-sheet:last-child{break-after:auto;page-break-after:auto}
+ body.density-report-print tr{break-inside:avoid;page-break-inside:avoid}
+}
+</style></head>
 <body><main class="container-xl py-4" style="max-width:960px">
 <a href="./laboratorio.html">Volver al laboratorio</a>
 <h1 class="mt-3">Registro técnico de ensayos</h1>
@@ -83,4 +100,4 @@
 <div id="externalDetail"></div><label>Motivo / evidencia de cotejo<textarea id="externalNote" class="form-control" maxlength="2000"></textarea></label>
 <label class="mt-2"><input type="checkbox" id="externalConfirm"> Declaro haber cotejado el documento original, datos, unidades, método y aplicabilidad en piloto.</label>
 <div><button id="externalApprove" type="button" disabled class="btn btn-primary">Marcar revisada</button> <button id="externalReject" type="button" disabled class="btn btn-outline-danger">Rechazar</button></div><p id="externalStatus" role="status"></p></section>
-<section id="dependencyWorkspace" class="card mt-4 p-3" hidden><h2>Dependencias y revocaciones — piloto</h2><p>Busca controles/CBR vinculados. Examina hasta 100 candidatos por página; la consulta no altera resultados.</p><label>Origen<select id="depOrigin" class="form-select"><option value="resultado">Resultado de ensayo</option><option value="propio">Referencia propia</option><option value="externo">Referencia externa</option></select></label><label>ID origen<input id="depId" class="form-control" inputmode="numeric"></label><button type="button" id="depSearch" class="btn btn-outline-primary">Buscar afectados</button> <button type="button" id="depNext" class="btn btn-outline-primary" disabled>Siguiente página</button><div id="depOutput"></div><label>Motivo de revocación<textarea id="depNote" class="form-control" maxlength="2000"></textarea></label><button type="button" id="depRevoke" class="btn btn-outline-danger">Revocar referencia</button><p id="depStatus" role="status"></p></section></main><script src="./ensayos-tecnicos.js" defer></script></body></html>
+<section id="dependencyWorkspace" class="card mt-4 p-3" hidden><h2>Dependencias y revocaciones — piloto</h2><p>Busca controles/CBR vinculados. Examina hasta 100 candidatos por página; la consulta no altera resultados.</p><label>Origen<select id="depOrigin" class="form-select"><option value="resultado">Resultado de ensayo</option><option value="propio">Referencia propia</option><option value="externo">Referencia externa</option></select></label><label>ID origen<input id="depId" class="form-control" inputmode="numeric"></label><button type="button" id="depSearch" class="btn btn-outline-primary">Buscar afectados</button> <button type="button" id="depNext" class="btn btn-outline-primary" disabled>Siguiente página</button><div id="depOutput"></div><label>Motivo de revocación<textarea id="depNote" class="form-control" maxlength="2000"></textarea></label><button type="button" id="depRevoke" class="btn btn-outline-danger">Revocar referencia</button><p id="depStatus" role="status"></p></section><section id="densityReportWorkspace" class="card mt-4 p-3" hidden><h2>Informe de densidades — vista preliminar</h2><p class="alert alert-warning">Plantilla provisional, datos ficticios, sin número oficial ni firma. Solo controles revisados y con referencias vigentes.</p><label>ID orden de trabajo<input id="densityReportOt" class="form-control" inputmode="numeric"></label><div class="mt-2"><button id="densityReportFind" type="button" class="btn btn-outline-primary">Buscar controles</button> <button id="densityReportNext" type="button" class="btn btn-outline-primary" disabled>Más controles</button></div><div id="densityReportHeader" class="mt-2"></div><div id="densityReportChoices" class="mt-2"></div><div class="mt-2"><button id="densityReportPreview" type="button" class="btn btn-primary" disabled>Generar vista previa</button> <button id="densityReportPrint" type="button" class="btn btn-outline-primary" disabled>Imprimir / Guardar como PDF</button></div><p id="densityReportStatus" role="status"></p><div id="densityReportOutput"></div></section></main><script src="./ensayos-tecnicos.js" defer></script></body></html>

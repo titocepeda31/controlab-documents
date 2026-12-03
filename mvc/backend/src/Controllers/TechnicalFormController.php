@@ -152,6 +152,17 @@ final class TechnicalFormController {
             if($ref===false||!is_string($a['hash']??null)||!is_string($a['modo']??null)||!is_string($a['aplicabilidad']??null))throw new InvalidArgumentException('Nueva referencia y justificación requeridas');
             return Http::json($s,$m->correctFieldReference($id,$actor,$a['hash'],$a['nota'],$a['modo'],$ref,$a['aplicabilidad']),201);
         }
+        if(in_array($action,['informe_densidades_candidatos','informe_densidades_previo'],true)){
+            $ot=filter_var($a['ot_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            if($ot===false)throw new InvalidArgumentException('OT inválida');
+            if($action==='informe_densidades_candidatos'){
+                $after=filter_var($a['despues']??0,FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);
+                if($after===false)throw new InvalidArgumentException('Cursor inválido');
+                return Http::json($s,$m->densityReportCandidates($ot,$after));
+            }
+            if(!is_array($a['resultados']??null))throw new InvalidArgumentException('Selecciona resultados');
+            return Http::json($s,$m->densityReport($ot,$a['resultados']));
+        }
         if($action==='crear_externa'){
             if(!is_array($a['entrada']??null))throw new InvalidArgumentException('Datos externos requeridos');
             return Http::json($s,$m->createExternalReference($actor,$a['entrada']),201);

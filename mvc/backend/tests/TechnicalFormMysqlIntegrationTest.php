@@ -218,6 +218,26 @@ $fixedDetail=$model->reviewDetail('resultado',$fixed['id']);$prev=$model->review
 verify($fixedDetail['registro']['version']==2&&$prev['registro']['estado']==='reemplazado'&&abs($fixedDetail['contenido']['resultados']['compactacion_pct']-90)<1e-8,'recalcular nueva versión');
 verify(abs($prev['contenido']['resultados']['compactacion_pct']-100*1800/2100)<1e-8,'valor histórico intacto');
 $model->reviewAction('resultado',$fixed['id'],1,'solicitado',$fixedDetail['hash'],'CI');$model->reviewAction('resultado',$fixed['id'],2,'aprobado_piloto',$fixedDetail['hash'],'CI',true);
+// Minimal report administrative fixture: mirror actual queried columns in isolated database.
+$p->exec("CREATE TABLE empresas(id BIGINT UNSIGNED PRIMARY KEY,razon_social VARCHAR(180) NOT NULL) ENGINE=InnoDB");
+$p->exec("INSERT INTO empresas VALUES(1,'Empresa ficticia CI')");
+$p->exec("ALTER TABLE obras ADD empresa_id BIGINT UNSIGNED NOT NULL DEFAULT 1");
+$p->exec("ALTER TABLE ot_ordenes ADD numero_ot VARCHAR(40), ADD cliente VARCHAR(180), ADD obra VARCHAR(180), ADD destino VARCHAR(240), ADD comuna VARCHAR(120)");
+$p->exec("UPDATE ot_ordenes SET numero_ot='OT-CI',cliente='Cliente ficticio',obra='Obra ficticia',destino='Dirección ficticia',comuna='Comuna ficticia' WHERE id=1");
+$ids=[$fixed['id']];
+[$reportCommon,$reportRows]=fieldInput(13);$reportCommon['referencia']='proctor_externo';$reportCommon['referencia_revisada_id']=$nr['id'];$reportCommon['aplicabilidad']='CI';
+foreach($reportRows as $i=>&$row){$row['punto']['codigo']='INF-CI-'.($i+1);$row['client_uuid']=sprintf('90000000-0000-4000-8000-%012d',$i+1);}unset($row);
+$batch=$model->fieldBatch('S14',$reportCommon,$reportRows,1,true);
+foreach($batch['controles'] as $r){$detail=$model->reviewDetail('resultado',$r['id']);$model->reviewAction('resultado',$r['id'],1,'solicitado',$detail['hash'],'CI');$model->reviewAction('resultado',$r['id'],2,'aprobado_piloto',$detail['hash'],'CI',true);$ids[]=$r['id'];}
+$report=$model->densityReport(1,$ids);
+verify($report['cantidad']===14&&array_map(fn($p)=>count($p['controles']),$report['paginas'])===[6,6,2],'paginación 14 controles');
+verify($report['paginas'][0]['fin_informe']===false&&$report['paginas'][1]['fin_informe']===false&&$report['paginas'][2]['fin_informe']===true,'fin solo última');
+verify($report['paginas'][0]['encabezado']===$report['paginas'][2]['encabezado']&&$report['emision_oficial']===false,'encabezado repetido y bloqueo oficial');
+verify(count(array_filter($model->densityReportCandidates(1)['controles'],fn($v)=>$v['elegible']))>=14,'candidatos revisados');
+try{$model->densityReport(1,[$rid]);throw new LogicException('Histórico elegible');}catch(RuntimeException $e){verify($e->getCode()===409,'histórico bloqueado');}
+try{$model->densityReport(1,[$ids[0],$ids[0]]);throw new LogicException('Duplicado elegible');}catch(InvalidArgumentException){}
+$model->revokePilotReference('externo',$nr['id'],2,'CI revoca informe');
+try{$model->densityReport(1,$ids);throw new LogicException('Informe con fuente revocada');}catch(RuntimeException $e){verify($e->getCode()===409,'referencia revocada bloquea regeneración');}
 $model->changeCompetence(1,2,'S02','revocada',null,'CI revoca');
 try{$model->requireCompetence(2,'S02');throw new LogicException('Revocación ignorada');}catch(RuntimeException $e){verify($e->getCode()===403,'revocación inmediata');}
 verify(count($model->competenceHistory(2,'S02')['historial'])===2,'historial competencia');
