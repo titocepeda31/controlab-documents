@@ -207,6 +207,129 @@ final class TechnicalFormRecord {
         return $out;
     }
 
+
+    private function reviewReady():void{
+        $p=$this->db->connection();
+        $count=(int)$p->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('lab_resultados','lab_ejecuciones','lab_exploraciones','lab_revision_piloto','lab_referencia_piloto','lab_muestras','lab_materiales') AND ENGINE='InnoDB'")->fetchColumn();
+        if($count!==7)throw new RuntimeException('Aplicar migración CL-011 en base aislada de pruebas',409);
+    }
+    private function reviewRecord(string $kind,int $id,bool $lock=false):array{
+        $p=$this->db->connection();
+        if($kind==='resultado'){
+            $sql="SELECT r.id,r.version,r.estado,r.creado_por AS autor,r.datos,r.ejecucion_id,e.muestra_id,e.punto_id,e.ensayo_codigo FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id WHERE r.id=?";
+            $purpose='lab_resultado';$column='resultado_id';
+        }elseif($kind==='exploracion'){
+            $sql="SELECT id,version,estado,actor_id AS autor,datos FROM lab_exploraciones WHERE id=?";
+            $purpose='lab_exploracion';$column='exploracion_id';
+        }else throw new InvalidArgumentException('Tipo de registro inválido');
+        $q=$p->prepare($sql.($lock?' FOR UPDATE':''));$q->execute([$id]);$r=$q->fetch();
+        if(!$r||!is_string($r['datos'])||!\Demo\Core\ReportCrypto::isEncrypted($r['datos']))throw new InvalidArgumentException('Registro técnico inexistente');
+        $plain=$this->db->reportCrypto()->decryptBytes($id,$r['datos'],$purpose);$v=json_decode($plain,true,512,JSON_THROW_ON_ERROR);
+        if(($v['alcance']??null)!=='piloto_no_validado'||($v['version_payload']??null)!==2)throw new InvalidArgumentException('Solo registros del motor técnico piloto');
+        $q=$p->prepare("SELECT id,accion,actor_id,contenido_hash,datos,creado_el FROM lab_revision_piloto WHERE $column=? ORDER BY id DESC");$q->execute([$id]);$history=[];
+        foreach($q->fetchAll() as $h){
+            $h['detalle']=json_decode($this->db->reportCrypto()->decryptBytes((int)$h['id'],$h['datos'],'lab_revision_piloto'),true,512,JSON_THROW_ON_ERROR);
+            unset($h['datos']);$history[]=$h;
+        }
+        $hash=hash('sha256',$plain);
+        $state=$history[0]['accion']??'borrador';
+        if($state==='nueva_version')$state='borrador';
+        if($history&&$history[0]['contenido_hash']!==$hash)throw new RuntimeException('Contenido modificado fuera del flujo de revisión',409);
+        unset($r['datos']);
+        return ['tipo'=>$kind,'registro'=>$r,'contenido'=>$v,'hash'=>$hash,'revision'=>$state,'historial'=>$history,'emision_oficial'=>false];
+    }
+    public function reviewDetail(string $kind,int $id):array{
+        $this->reviewReady();return $this->reviewRecord($kind,$id);
+    }
+    private function reviewEvent(string $kind,int $id,string $action,int $actor,string $hash,array $detail):int{
+        $p=$this->db->connection();$q=$p->prepare('INSERT INTO lab_revision_piloto(resultado_id,exploracion_id,accion,actor_id,contenido_hash) VALUES(?,?,?,?,?)');
+        $q->execute([$kind==='resultado'?$id:null,$kind==='exploracion'?$id:null,$action,$actor,$hash]);$event=(int)$p->lastInsertId();
+        $q=$p->prepare('UPDATE lab_revision_piloto SET datos=? WHERE id=?');
+        $q->execute([$this->db->reportCrypto()->encryptBytes($event,json_encode($detail,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE),'lab_revision_piloto'),$event]);
+        return $event;
+    }
+    private static function reviewNote(string $note):string{
+        $note=trim($note);if($note===''||mb_strlen($note)>2000)throw new InvalidArgumentException('Indica motivo o evidencia de revisión (máx. 2000 caracteres)');
+        return $note;
+    }
+    public function reviewAction(string $kind,int $id,int $actor,string $action,string $expected,string $note,bool $confirmed=false):array{
+        $this->reviewReady();$note=self::reviewNote($note);$p=$this->db->connection();$p->beginTransaction();
+        try{
+            $r=$this->reviewRecord($kind,$id,true);
+            if($r['registro']['estado']!=='borrador'||!hash_equals($r['hash'],$expected))throw new RuntimeException('Registro no vigente o cambió desde la consulta',409);
+            $state=$r['revision'];$author=(int)$r['registro']['autor'];
+            if($action==='solicitado'){
+                if($state!=='borrador'||$actor!==$author)throw new RuntimeException('Solo autor puede solicitar revisión de borrador',409);
+            }elseif(in_array($action,['devuelto','aprobado_piloto'],true)){
+                if($state!=='solicitado'||$actor===$author)throw new RuntimeException('Requiere solicitud y segundo usuario diferente del autor',409);
+                if($action==='aprobado_piloto'&&(!$confirmed||($r['contenido']['requiere_repeticion']??false)===true))throw new InvalidArgumentException('Confirma revisión o resuelve repetición pendiente');
+            }else throw new InvalidArgumentException('Acción no admitida');
+            $event=$this->reviewEvent($kind,$id,$action,$actor,$r['hash'],['nota'=>$note,'revision_confirmada'=>$confirmed,'alcance'=>'solo_pruebas']);
+            $p->commit();return ['evento_id'=>$event,'revision'=>$action,'emision_oficial'=>false];
+        }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
+    }
+    public function correctSample(int $id,int $actor,string $expected,string $note,array $input):array{
+        $this->reviewReady();$note=self::reviewNote($note);$p=$this->db->connection();$p->beginTransaction();
+        try{
+            $r=$this->reviewRecord('resultado',$id,true);$old=$r['registro'];$def=$r['contenido']['definicion_id'];
+            if($old['estado']!=='borrador'||$r['revision']!=='devuelto'||(int)$old['autor']!==$actor||!hash_equals($r['hash'],$expected))throw new RuntimeException('Solo autor corrige versión devuelta vigente',409);
+            if(!$old['muestra_id']||!in_array($def,[TechnicalForm::ID,TechnicalForm::GRAN,TechnicalForm::LL,TechnicalForm::LP,TechnicalForm::PN,TechnicalForm::PM,TechnicalForm::DMIN,TechnicalForm::DMAX],true))throw new InvalidArgumentException('Corrección de este método pendiente; conservar registro y escalar');
+            // No cambiar una versión que ya fue vinculada a estudios o referencias del flujo legado.
+            $q=$p->prepare('SELECT resultado_id FROM lab_estudio_resultados WHERE resultado_id=? UNION ALL SELECT resultado_id FROM lab_referencia_resultados WHERE resultado_id=?');$q->execute([$id,$id]);
+            if($q->fetchColumn())throw new RuntimeException('Resultado vinculado a estudio; revisar dependencias antes de corregir',409);
+            // Por ahora se bloquea corrección si hay referencias técnicas dependientes:
+            // CBR/terreno históricos pueden tener dependencias cifradas, por eso se limita a métodos sin uso como referencia.
+            if(in_array($def,[TechnicalForm::PN,TechnicalForm::PM,TechnicalForm::DMIN,TechnicalForm::DMAX],true))throw new InvalidArgumentException('Corrección de fuentes de compactación requiere conciliación de dependencias; pendiente');
+            $v=TechnicalForm::calculate($def,$input);
+            $q=$p->prepare('SELECT MAX(version) FROM lab_resultados WHERE ejecucion_id=?');$q->execute([(int)$old['ejecucion_id']]);$version=(int)$q->fetchColumn()+1;
+            if($version!==(int)$old['version']+1)throw new RuntimeException('Existe versión posterior',409);
+            $q=$p->prepare('INSERT INTO lab_resultados(ejecucion_id,version,creado_por) VALUES(?,?,?)');$q->execute([(int)$old['ejecucion_id'],$version,$actor]);$new=(int)$p->lastInsertId();
+            $v['correccion_de']=['resultado_id'=>$id,'version'=>(int)$old['version'],'hash'=>$r['hash']];
+            $json=json_encode($v,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);
+            $q=$p->prepare('UPDATE lab_resultados SET datos=? WHERE id=?');$q->execute([$this->db->reportCrypto()->encryptBytes($new,$json,'lab_resultado'),$new]);
+            $q=$p->prepare("UPDATE lab_resultados SET estado='reemplazado' WHERE id=?");$q->execute([$id]);
+            $this->reviewEvent('resultado',$id,'corregido',$actor,$r['hash'],['nota'=>$note,'nueva_version_id'=>$new]);
+            $this->reviewEvent('resultado',$new,'nueva_version',$actor,hash('sha256',$json),['nota'=>$note,'version_anterior_id'=>$id]);
+            $p->commit();return ['id'=>$new,'version'=>$version,'anterior_id'=>$id,'emision_oficial'=>false];
+        }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
+    }
+    private function reviewedDensity(int $id,array $allowed,bool $lock):array{
+        $r=$this->reviewRecord('resultado',$id,$lock);$m=$r['registro'];$v=$r['contenido'];$entry=$allowed[$m['ensayo_codigo']]??null;
+        if(!$entry||$m['estado']!=='borrador'||$r['revision']!=='aprobado_piloto'||!$m['muestra_id']||($v['definicion_id']??null)!==$entry[0]||($v['requiere_repeticion']??true)!==false||!is_numeric($v['resultados'][$entry[1]]??null))
+            throw new InvalidArgumentException('Fuente de compactación no revisada o incompatible');
+        $value=(float)$v['resultados'][$entry[1]];if(!is_finite($value)||$value<=0||$value>4000)throw new InvalidArgumentException('Densidad inválida');
+        return ['resultado_id'=>$id,'version'=>(int)$m['version'],'muestra_id'=>(int)$m['muestra_id'],'codigo'=>$m['ensayo_codigo'],'valor_kg_m3'=>$value,'hash'=>$r['hash'],'evento_revision_id'=>(int)$r['historial'][0]['id']];
+    }
+    public function createPilotReference(int $actor,string $method,int $first,?int $second,string $note):array{
+        $this->reviewReady();$note=self::reviewNote($note);$p=$this->db->connection();$p->beginTransaction();
+        try{
+            if($method==='proctor'&&$second===null){
+                $a=$this->reviewedDensity($first,['S09'=>[TechnicalForm::PN,'dmcs'],'S10'=>[TechnicalForm::PM,'dmcs']],true);$sources=[$a];$values=['dmcs_kg_m3'=>$a['valor_kg_m3']];
+            }elseif($method==='relativa'&&$second!==null&&$first!==$second){
+                $a=$this->reviewedDensity($first,['S11'=>[TechnicalForm::DMIN,'dmin']],true);$b=$this->reviewedDensity($second,['S12'=>[TechnicalForm::DMAX,'dmax']],true);
+                if($a['muestra_id']!==$b['muestra_id']||$a['valor_kg_m3']>=$b['valor_kg_m3'])throw new InvalidArgumentException('Extremos de misma muestra y máxima mayor a mínima requeridos');
+                $sources=[$a,$b];$values=['dmin_kg_m3'=>$a['valor_kg_m3'],'dmax_kg_m3'=>$b['valor_kg_m3']];
+            }else throw new InvalidArgumentException('Método o selección incompatible');
+            $q=$p->prepare('SELECT material_id FROM lab_muestras WHERE id=? FOR UPDATE');$q->execute([$a['muestra_id']]);$material=$q->fetchColumn();
+            if(!$material)throw new InvalidArgumentException('Material inexistente');
+            // La fuente ya fue revisada por otro usuario. La referencia es una instantánea de prueba, no aprobación oficial.
+            $q=$p->prepare('SELECT id FROM lab_referencia_piloto WHERE material_id=? AND metodo=? AND resultado_1=? AND resultado_2 <=> ? FOR UPDATE');
+            $q->execute([(int)$material,$method,$first,$second]);$existing=$q->fetchColumn();
+            if($existing){$p->commit();return ['id'=>(int)$existing,'repetido'=>true,'emision_oficial'=>false];}
+            $q=$p->prepare('INSERT INTO lab_referencia_piloto(material_id,metodo,resultado_1,resultado_2,actor_id) VALUES(?,?,?,?,?)');$q->execute([(int)$material,$method,$first,$second,$actor]);$id=(int)$p->lastInsertId();
+            $payload=['alcance'=>'referencia_revisada_piloto','metodo'=>$method,'material_id'=>(int)$material,'fuentes'=>$sources,'valores'=>$values,'nota'=>$note,'emision_oficial'=>false];
+            $q=$p->prepare('UPDATE lab_referencia_piloto SET datos=? WHERE id=?');$q->execute([$this->db->reportCrypto()->encryptBytes($id,json_encode($payload,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE),'lab_referencia_piloto'),$id]);
+            $p->commit();return ['id'=>$id,'repetido'=>false,'emision_oficial'=>false];
+        }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
+    }
+    public function pilotReference(int $id):array{
+        $this->reviewReady();$p=$this->db->connection();$q=$p->prepare('SELECT * FROM lab_referencia_piloto WHERE id=?');$q->execute([$id]);$row=$q->fetch();
+        if(!$row)throw new InvalidArgumentException('Referencia piloto inexistente');
+        $v=json_decode($this->db->reportCrypto()->decryptBytes($id,$row['datos'],'lab_referencia_piloto'),true,512,JSON_THROW_ON_ERROR);
+        foreach($v['fuentes'] as $f){$source=$this->reviewRecord('resultado',(int)$f['resultado_id']);if($source['registro']['estado']!=='borrador'||$source['revision']!=='aprobado_piloto'||!hash_equals($f['hash'],$source['hash']))throw new RuntimeException('Fuente no vigente',409);}
+        return $v+['id'=>$id,'creado_por'=>(int)$row['actor_id'],'creado_el'=>$row['creado_el']];
+    }
+
     public function save(int $sample,string $date,string $uuid,int $actor,string $definition,array $input): array {
         $payload=TechnicalForm::calculate($definition,$input);
         if($definition===TechnicalForm::CBR){

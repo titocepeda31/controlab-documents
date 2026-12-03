@@ -107,3 +107,5 @@ $app->post('/api/ensayos-tecnicos/terreno',[$technicalForms,'fieldBatch']);
 $app->post('/api/ensayos-tecnicos/exploracion',[$technicalForms,'exploration']);
 
 $app->post('/api/ensayos-tecnicos/hidraulica',[$technicalForms,'water']);
+
+$app->post('/api/ensayos-tecnicos/revision',[$technicalForms,'review']);

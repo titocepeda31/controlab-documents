@@ -105,6 +105,30 @@ final class TechnicalFormController {
         if($action!=='guardar'||!is_string($a['metodo']??null)||!is_array($a['entrada']??null)||!is_string($a['client_uuid']??null))throw new InvalidArgumentException('Solicitud inválida');
         return Http::json($s,$model->waterSave($a['metodo'],$a['entrada'],(int)$u['id'],$a['client_uuid']));
     }
+
+    public function review(Request $r,Response $s):Response{
+        $u=Security::requireRole('administrador');Security::csrf($r);
+        if(($this->config['technical_forms_test_write']??false)!==true)throw new RuntimeException('Solo entorno de pruebas',403);
+        $a=Http::jsonBody($r);$m=new \Demo\Models\TechnicalFormRecord($this->db);$actor=(int)$u['id'];
+        $id=filter_var($a['id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+        $action=$a['accion']??null;$kind=$a['tipo']??null;
+        if($action==='crear_referencia'){
+            $first=filter_var($a['resultado_1']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            $second=isset($a['resultado_2'])?filter_var($a['resultado_2'],FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]):null;
+            if($first===false||$second===false||!is_string($a['metodo']??null)||!is_string($a['nota']??null))throw new InvalidArgumentException('Selecciona fuentes y motivo');
+            return Http::json($s,$m->createPilotReference($actor,$a['metodo'],$first,$second,$a['nota']),201);
+        }
+        if($id===false)throw new InvalidArgumentException('ID inválido');
+        if($action==='ver_referencia')return Http::json($s,$m->pilotReference($id));
+        if(!is_string($kind))throw new InvalidArgumentException('Tipo inválido');
+        if($action==='ver')return Http::json($s,$m->reviewDetail($kind,$id));
+        if(!is_string($action)||!is_string($a['hash']??null)||!is_string($a['nota']??null))throw new InvalidArgumentException('Acción, hash y nota requeridos');
+        if($action==='corregir'){
+            if($kind!=='resultado'||!is_array($a['entrada']??null))throw new InvalidArgumentException('Entrada de corrección inválida');
+            return Http::json($s,$m->correctSample($id,$actor,$a['hash'],$a['nota'],$a['entrada']),201);
+        }
+        return Http::json($s,$m->reviewAction($kind,$id,$actor,$action,$a['hash'],$a['nota'],($a['confirmado']??false)===true));
+    }
     public function save(Request $r,Response $s): Response {
         $u=Security::requireRole('administrador');Security::csrf($r);
         if(($this->config['technical_forms_test_write']??false)!==true)
