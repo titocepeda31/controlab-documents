@@ -1,7 +1,7 @@
 name: Motor de ensayos técnicos
 on:
   push:
-    branches: [feature/motor-ensayos-tecnicos, feature/granulometria, feature/limites-atterberg, feature/clasificacion-suelos, feature/proctor-densidades, feature/cbr, feature/densidades-terreno, feature/estratigrafia, feature/absorcion-infiltracion, feature/controles-complementarios, feature/revision-tecnica, feature/referencias-terreno, feature/referencias-externas, feature/competencias-tecnicas, feature/dependencias-correcciones, feature/informes-densidad]
+    branches: [feature/motor-ensayos-tecnicos, feature/granulometria, feature/limites-atterberg, feature/clasificacion-suelos, feature/proctor-densidades, feature/cbr, feature/densidades-terreno, feature/estratigrafia, feature/absorcion-infiltracion, feature/controles-complementarios, feature/revision-tecnica, feature/referencias-terreno, feature/referencias-externas, feature/competencias-tecnicas, feature/dependencias-correcciones, feature/informes-densidad, feature/informes-compuestos]
   pull_request:
     paths:
       - 'mvc/backend/**'
