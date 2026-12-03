@@ -16,6 +16,7 @@ final class PilotReportPdf {
     private array $header=[];
     private string $section='',$title='',$generated='';
     private int $index=-1;
+    private array $densityHeader=[],$densityWidths=[];
 
     public static function render(array $report):string {
         if(($report['emision_oficial']??null)!==false||empty($report['paginas'])||count($report['paginas'])>500)throw new InvalidArgumentException('Informe piloto inválido o demasiado extenso');
@@ -71,6 +72,7 @@ final class PilotReportPdf {
         foreach($head as $i=>$s){$sz=$i===0?11:8.5;foreach($this->lines($s,$this->w-2*self::M,$sz) as $l){$this->text(self::M,$this->y,$l,$sz,$i===0||$i===5);$this->y+=$sz+3;}}
         if($this->y>$this->h-235)throw new InvalidArgumentException('Encabezado excesivamente extenso para PDF piloto');
         $this->line(self::M,$this->y,$this->w-self::M,$this->y);$this->y+=8;
+        if($continuation&&$this->densityHeader)$this->row($this->densityHeader,$this->densityWidths,7.5,true);
     }
     private function room(float $n):bool{return $this->y+$n<=$this->h-58;}
     private function paragraph(string $s,float $size=9,bool $bold=false):void {
@@ -85,7 +87,10 @@ final class PilotReportPdf {
             $take=min($cap,$max-$pos);if($take<1)throw new InvalidArgumentException('No hay espacio para tabla');
             $height=$take*$lh+8;$x=self::M;
             foreach($wrapped as $i=>$ls){$this->rect($x,$this->y,$widths[$i],$height,$heading?'0.90 0.93 0.95':($i===0?'0.96 0.97 0.98':'1 1 1'));
-                for($j=0;$j<$take;$j++)if(isset($ls[$pos+$j]))$this->text($x+4,$this->y+4+$j*$lh,$ls[$pos+$j],$size,$heading||$i===0);
+                for($j=0;$j<$take;$j++){
+                    $labelLine=$i===0&&$pos>0?$ls[$j]??null:$ls[$pos+$j]??null;
+                    if($labelLine!==null)$this->text($x+4,$this->y+4+$j*$lh,$labelLine,$size,$heading||$i===0);
+                }
                 $x+=$widths[$i];
             }$this->y+=$height;$pos+=$take;if($pos<$max)$this->page(true);
         }
@@ -123,8 +128,9 @@ final class PilotReportPdf {
             'Referencia'=>static fn($r)=>$r['referencia']['origen'].' #'.$r['referencia']['id'],
             'Resultado / versión'=>static fn($r)=>'#'.$r['resultado_id'].' v'.$r['version'],
         ];
-        $this->row(['CAMPO',...array_pad(array_map(static fn($r)=>$r['codigo'],$controls),6,'')],$widths,7.5,true);
-        foreach($rows as $label=>$get){$values=array_map($get,$controls);$this->row([$label,...array_pad($values,6,'')],$widths,7.5);}
+        $this->densityHeader=['CAMPO',...array_pad(array_map(static fn($r)=>$r['codigo'],$controls),6,' ')];$this->densityWidths=$widths;
+        $this->row($this->densityHeader,$widths,7.5,true);
+        foreach($rows as $label=>$get){$values=array_map($get,$controls);$this->row([$label,...array_pad($values,6,' ')],$widths,7.5);}
         $this->paragraph('Nota(s): valores de densidad convertidos a g/cm³ solo para presentación. Redondeo piloto. Especificación y conformidad no evaluadas.',8);
         foreach($controls as $r){$ref=$r['referencia'];$src=$ref['origen']==='externo'?self::fields(array_intersect_key($ref['documento']??[],array_flip(['laboratorio','informe','version_documento','muestra','fecha_informe']))):implode(', ',array_map(static fn($s)=>'#'.$s['resultado_id'].' v'.$s['version'],$ref['fuentes']));
             $this->paragraph($r['codigo'].' — Ref. '.$ref['origen'].' #'.$ref['id'].'; '.$src.'; revisión #'.$r['revision']['evento_id'].'.',8);
@@ -157,7 +163,7 @@ final class PilotReportPdf {
         if(!$all)throw new InvalidArgumentException('Gráfico sin datos');
         $tx=static function($v)use($g){if($g['log_x']&&$v<=0)throw new InvalidArgumentException('Eje logarítmico inválido');return $g['log_x']?log10($v):$v;};
         $xx=array_map(static fn($p)=>$tx($p['x']),$all);$yy=array_column($all,'y');$lo=min($xx);$hi=max($xx);$a=min($yy);$b=max($yy);
-        if($g['log_x']){$lo=floor($lo);$hi=ceil($hi);}if($lo===$hi){$lo-=.5;$hi+=.5;}
+        if($g['log_x']){$lo=floor($lo);$hi=ceil($hi);}if($lo==$hi){$lo-=.5;$hi+=.5;}
         if($g['limites_y']!==null)[$a,$b]=$g['limites_y'];else{$pad=max(.01,($b-$a)*.08,abs($b)*.0001);$a-=$pad;$b+=$pad;}
         if(!$this->room(280))$this->page(true);
         $L=self::M+68;$R=$this->w-self::M-18;$T=$this->y+20;$B=$T+212;
@@ -185,7 +191,7 @@ final class PilotReportPdf {
         $this->paragraph('Perfil esquemático proporcional. Simbología pendiente de validación. Consultar tablas para fechas, muestras y descripciones.',8);
     }
     private function section(array $p):void {
-        $this->header=$p['encabezado'];$this->w=841.89;$this->h=595.28;
+        $this->densityHeader=[];$this->densityWidths=[];$this->header=$p['encabezado'];$this->w=841.89;$this->h=595.28;
         $names=['S01'=>'Granulometría','S02'=>'Humedad','S03'=>'Límite líquido','S04'=>'Límite plástico','S09'=>'Proctor normal','S10'=>'Proctor modificado','S11'=>'Densidad mínima','S12'=>'Densidad máxima','S13'=>'CBR','S14'=>'Densidad nuclear','S15'=>'Densidad cono de arena','S16'=>'Exploración / estratigrafía','S17'=>'Infiltración','S18'=>'Cono dinámico','S35'=>'Absorción','S36'=>'Penetrómetro','S37'=>'Espesor de carpetas','S38'=>'Condición de filtro'];
         $this->section=$names[$p['metodo']]??$p['metodo'];
         if($p['seccion']==='densidades'){$this->w=595.28;$this->h=841.89;$this->section.=' — cuadrícula de seis controles';}
