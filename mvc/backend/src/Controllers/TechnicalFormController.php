@@ -187,6 +187,29 @@ final class TechnicalFormController {
             }
             return Http::json($s,$report);
         }
+        if(in_array($action,['archivo_crear','archivo_listar','archivo_ver','archivo_pdf','archivo_revisar'],true)){
+            if($action==='archivo_crear'||$action==='archivo_listar'){
+                $ot=filter_var($a['ot_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+                if($ot===false)throw new InvalidArgumentException('OT inválida');
+                if($action==='archivo_listar'){
+                    $before=filter_var($a['antes']??0,FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);
+                    if($before===false)throw new InvalidArgumentException('Cursor inválido');
+                    return Http::json($s,$m->archiveList($ot,$before));
+                }
+                $previous=isset($a['anterior_id'])?filter_var($a['anterior_id'],FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]):null;
+                if($previous===false||!is_array($a['laboratorio']??null)||!is_array($a['terreno']??null)||!is_array($a['complementarios']??null)||!is_array($a['exploraciones']??null)||!is_string($a['tipo_informe']??null)||!is_string($a['justificacion']??'')||!is_string($a['uuid']??null)||!is_string($a['motivo']??''))throw new InvalidArgumentException('Solicitud de archivo inválida');
+                return Http::json($s,$m->archiveCreate($actor,$ot,$a['laboratorio'],$a['terreno'],$a['justificacion']??'',$a['complementarios'],$a['exploraciones'],$a['tipo_informe'],$a['uuid'],$previous,$a['motivo']??''),201);
+            }
+            if($id===false)throw new InvalidArgumentException('ID de versión inválido');
+            if($action==='archivo_ver')return Http::json($s,$m->archiveDetail($id));
+            if($action==='archivo_revisar'){
+                if(!is_string($a['pdf_hash']??null)||!is_string($a['nota']??null))throw new InvalidArgumentException('Constancia incompleta');
+                return Http::json($s,$m->archiveReview($id,$actor,$a['pdf_hash'],$a['nota'],($a['confirmado']??false)===true),201);
+            }
+            $file=$m->archivePdf($id,($a['historico']??false)===true);
+            $s->getBody()->write($file['pdf']);
+            return $s->withHeader('Content-Type','application/pdf')->withHeader('Content-Disposition','attachment; filename="'.$file['nombre'].'"')->withHeader('Cache-Control','no-store, private')->withHeader('X-Content-Type-Options','nosniff');
+        }
         if($action==='crear_externa'){
             if(!is_array($a['entrada']??null))throw new InvalidArgumentException('Datos externos requeridos');
             return Http::json($s,$m->createExternalReference($actor,$a['entrada']),201);

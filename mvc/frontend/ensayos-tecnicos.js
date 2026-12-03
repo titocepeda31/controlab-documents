@@ -499,7 +499,7 @@ $('depRevoke').onclick=async()=>{
 
 let drOt=null,drCursor=null,drBusy=false,drSelected=new Set(),drPreview=null,lrSelected=new Set(),lrCursor=null,lrOt=null,reportCatalog={},xrSelected=new Set(),erSelected=new Set(),xrCursor=null,erCursor=null;
 const drStatus=t=>$('densityReportStatus').textContent=t;
-function drButtons(){$('densityReportFind').disabled=drBusy;$('densityReportNext').disabled=drBusy||drCursor===null;$('densityReportPreview').disabled=drBusy||(drSelected.size+lrSelected.size+xrSelected.size+erSelected.size)===0||drSelected.size>60||lrSelected.size>20;$('densityReportPrint').disabled=drBusy||!drPreview;$('densityReportPdf').disabled=drBusy||!drPreview;$('labReportFind').disabled=drBusy;$('labReportNext').disabled=drBusy||lrCursor===null;$('extraReportFind').disabled=drBusy;$('expReportFind').disabled=drBusy;$('extraReportNext').disabled=drBusy||xrCursor===null;$('expReportNext').disabled=drBusy||erCursor===null;}
+function drButtons(){$('densityReportFind').disabled=drBusy;$('densityReportNext').disabled=drBusy||drCursor===null;$('densityReportPreview').disabled=drBusy||(drSelected.size+lrSelected.size+xrSelected.size+erSelected.size)===0||drSelected.size>60||lrSelected.size>20;$('densityReportPrint').disabled=drBusy||!drPreview;$('densityReportPdf').disabled=drBusy||!drPreview;$('archiveSave').disabled=drBusy||archiveBusy||!drPreview;$('labReportFind').disabled=drBusy;$('labReportNext').disabled=drBusy||lrCursor===null;$('extraReportFind').disabled=drBusy;$('expReportFind').disabled=drBusy;$('extraReportNext').disabled=drBusy||xrCursor===null;$('expReportNext').disabled=drBusy||erCursor===null;}
 function drInvalidate(){drPreview=null;$('densityReportOutput').replaceChildren();drButtons();}
 function drReset(){drOt=null;drCursor=null;drSelected.clear();lrSelected.clear();xrSelected.clear();erSelected.clear();xrCursor=null;erCursor=null;$('extraReportChoices').replaceChildren();$('expReportChoices').replaceChildren();lrCursor=null;lrOt=null;$('labReportChoices').replaceChildren();$('labReportNote').value='';$('densityReportHeader').replaceChildren();$('densityReportChoices').replaceChildren();drInvalidate();}
 function drHeader(h){return 'OT '+(h.numero_ot||'#'+h.ot_id)+' | Cliente OT: '+h.cliente_ot+' | Obra: '+h.obra_ot+' | '+h.direccion_ot+', '+h.comuna_ot+' | Empresa actual: '+h.empresa_actual;}
@@ -697,6 +697,67 @@ async function drDownloadPdf(){
 $('densityReportPdf').onclick=drDownloadPdf;
 
 $('densityReportOt').oninput=drReset;$('densityReportFind').onclick=()=>drFind();$('densityReportNext').onclick=()=>drFind(true);$('densityReportPreview').onclick=()=>drGenerate();$('densityReportPrint').onclick=()=>drGenerate(true);
+
+
+let archiveBusy=false,archiveCurrent=null,archiveCursor=null,archiveOt=null,archiveRequest=null;
+const archiveStatus=t=>$('archiveStatus').textContent=t;
+function archiveButtons(){
+ $('archiveSave').disabled=drBusy||archiveBusy||!drPreview;
+ $('archiveList').disabled=archiveBusy;$('archiveNext').disabled=archiveBusy||archiveCursor===null;
+ $('archiveLoad').disabled=archiveBusy;$('archiveGet').disabled=archiveBusy||archiveCurrent?.vigencia?.estado!=='vigente';
+ $('archiveHistorical').disabled=archiveBusy||!archiveCurrent;
+ $('archiveReview').disabled=archiveBusy||!archiveCurrent||archiveCurrent.vigencia.estado!=='vigente'||!!archiveCurrent.revision||archiveCurrent.autor_id===technicalUserId;
+}
+function archiveSelection(){
+ return {ot_id:$('densityReportOt').value,laboratorio:[...lrSelected],terreno:[...drSelected],complementarios:[...xrSelected],exploraciones:[...erSelected],tipo_informe:$('reportType').value,justificacion:$('labReportNote').value,anterior_id:$('archivePrevious').value||null,motivo:$('archiveReason').value.trim()};
+}
+async function archiveSave(){
+ if(archiveBusy||drBusy||!drPreview)return;
+ const payload=archiveSelection(),key=JSON.stringify(payload);
+ if(!confirm(payload.anterior_id?'Crear nueva versión conservando original y número piloto. ¿Continuar?':'Archivar PDF y asignar nuevo correlativo PILOTO. ¿Continuar?'))return;
+ // Preserve UUID across transport failures and retries of exactly the same selection.
+ if(!archiveRequest||archiveRequest.key!==key)archiveRequest={key,uuid:crypto.randomUUID()};
+ archiveBusy=true;archiveButtons();
+ try{const r=await api('/ensayos-tecnicos/revision',{accion:'archivo_crear',...payload,uuid:archiveRequest.uuid});$('archiveId').value=String(r.version_id);archiveStatus(r.numero+' v'+r.version+(r.repetido?' — envío ya archivado':' — archivado'));
+ archiveBusy=false;await archiveLoad();
+ }catch(e){archiveStatus(e.message);}finally{archiveBusy=false;archiveButtons();}
+}
+async function archiveList(next=false){
+ if(archiveBusy)return;const ot=$('densityReportOt').value;if(next&&(archiveOt!==ot||archiveCursor===null))return;
+ if(!next){archiveCursor=null;$('archiveOutput').replaceChildren();}
+ archiveBusy=true;archiveButtons();
+ try{const v=await api('/ensayos-tecnicos/revision',{accion:'archivo_listar',ot_id:ot,antes:next?archiveCursor:0});
+ if($('densityReportOt').value!==ot)return;archiveOt=ot;archiveCursor=v.siguiente;
+ for(const r of v.versiones){const b=el('button','btn btn-outline-secondary btn-sm d-block mt-1',r.numero+' v'+r.version+' — ID '+r.version_id+' — '+r.creado_el);b.type='button';b.onclick=()=>{$('archiveId').value=String(r.version_id);archiveLoad();};$('archiveOutput').append(b);}
+ archiveStatus(v.versiones.length+' versiones en esta página.');
+ }catch(e){archiveStatus(e.message);}finally{archiveBusy=false;archiveButtons();}
+}
+async function archiveLoad(){
+ if(archiveBusy)return;const id=$('archiveId').value;archiveCurrent=null;$('archiveDetail').replaceChildren();archiveBusy=true;archiveButtons();
+ try{const v=await api('/ensayos-tecnicos/revision',{accion:'archivo_ver',id});if($('archiveId').value!==id)return;archiveCurrent=v;
+ $('archiveDetail').append(el('p','fw-bold',v.numero+' v'+v.version+' — '+v.vigencia.estado),el('p','small',v.vigencia.motivo),el('p','small','SHA-256 PDF: '+v.pdf_hash),el('p','small',v.revision?'Constancia de revisión por usuario #'+v.revision.actor_id+' — '+v.revision.fecha:'Sin constancia de revisión'));
+ if(v.motivo_version)$('archiveDetail').append(el('p','small','Motivo: '+v.motivo_version));
+ }catch(e){archiveStatus(e.message);}finally{archiveBusy=false;archiveButtons();}
+}
+async function archiveGet(historico=false){
+ if(archiveBusy||!archiveCurrent)return;const v=archiveCurrent;if(historico&&!confirm('Descargar copia original archivada, solo para auditoría. Puede no estar vigente. ¿Continuar?'))return;
+ archiveBusy=true;archiveButtons();try{
+ const r=await fetch('./api/ensayos-tecnicos/revision',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({accion:'archivo_pdf',id:v.version_id,historico,csrf})});
+ if(!r.ok){const e=await r.json();throw Error(e.error||'Archivo no disponible');}if(!r.headers.get('Content-Type')?.startsWith('application/pdf'))throw Error('Respuesta PDF inválida');
+ const blob=await r.blob();if($('archiveId').value!==String(v.version_id))return;
+ const url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download=v.numero+'-v'+v.version+(historico?'-HISTORICO':'')+'.pdf';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ archiveStatus('Copia exacta descargada. No válida para emisión.');
+ }catch(e){archiveStatus(e.message);}finally{archiveBusy=false;archiveButtons();}
+}
+async function archiveReview(){
+ if(archiveBusy||!archiveCurrent)return;const v=archiveCurrent,note=$('archiveReviewNote').value.trim();
+ if(!$('archiveConfirm').checked||note.length<8){archiveStatus('Confirma cotejo e indica evidencia.');return;}
+ if(!confirm('Registrar constancia de esta versión exacta. No es firma electrónica ni aprobación oficial. ¿Continuar?'))return;
+ archiveBusy=true;archiveButtons();try{await api('/ensayos-tecnicos/revision',{accion:'archivo_revisar',id:v.version_id,pdf_hash:v.pdf_hash,nota:note,confirmado:true});$('archiveReviewNote').value='';$('archiveConfirm').checked=false;archiveBusy=false;await archiveLoad();archiveStatus('Constancia registrada.');}catch(e){archiveStatus(e.message);}finally{archiveBusy=false;archiveButtons();}
+}
+$('archiveSave').onclick=archiveSave;$('archiveList').onclick=()=>archiveList();$('archiveNext').onclick=()=>archiveList(true);$('archiveLoad').onclick=archiveLoad;$('archiveGet').onclick=()=>archiveGet();$('archiveHistorical').onclick=()=>archiveGet(true);$('archiveReview').onclick=archiveReview;
+$('archiveId').oninput=()=>{archiveCurrent=null;$('archiveDetail').replaceChildren();archiveButtons();};
+$('densityReportOt').addEventListener('input',()=>{archiveCurrent=null;archiveCursor=null;archiveOt=null;$('archiveOutput').replaceChildren();$('archiveDetail').replaceChildren();$('archivePrevious').value='';$('archiveReason').value='';$('archiveId').value='';archiveButtons();});
 
 (async()=>{try{const s=await api('/session',{});if(!s.autenticado||!['administrador','laboratorista','digitador'].includes(s.rol))throw Error('Acceso técnico de pruebas requerido');csrf=s.csrf;
  const v=await api('/ensayos-tecnicos/definiciones');technicalUserId=Number(v.usuario_id);technicalRole=v.rol;defs=v.definiciones;for(const d of defs){const o=el('option','',d.nombre);o.value=d.id;$('definition').append(o);}
