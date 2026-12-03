@@ -76,7 +76,7 @@ final class TechnicalFormRecord {
     }
     public function fieldBatch(string $method,array $common,array $rows,int $actor,bool $write):array{
         $records=TechnicalForm::fieldBatch($method,$common,$rows);
-        if(in_array($records[0]['contexto']['comunes']['referencia'],['proctor_revisado','relativa_revisada'],true))$this->reviewReady();
+        if(in_array($records[0]['contexto']['comunes']['referencia'],['proctor_revisado','relativa_revisada','proctor_externo','relativa_externa'],true))$this->reviewReady();
         return $this->persistFieldRecords($method,$records,$rows,$actor,$write);
     }
     public function waterSave(string $method,array $input,int $actor,string $uuid):array{
@@ -105,12 +105,12 @@ final class TechnicalFormRecord {
             foreach($records as $i=>&$r){
                 $p=$r['contexto']['punto'];$r['contexto']['material']=['id'=>(int)$mat['id'],'nombre'=>$mat['nombre'],'obra_id'=>(int)$mat['obra_id'],'identificacion'=>$mat['identificacion'],'tipo'=>$mat['tipo'],'procedencia'=>$mat['procedencia'],'proveedor'=>$mat['proveedor']];
                 $dry=$r['resultados']['dcs_kg_m3']??null;$material=(int)$mat['id'];
-                if(in_array($c['referencia'],['proctor_revisado','relativa_revisada'],true)){
-                    $id=(int)$p['referencia_revisada_id'];$refMethod=$c['referencia']==='proctor_revisado'?'proctor':'relativa';
-                    $ref=$reviewedSources[$id]??=$this->pilotReference($id,$write);
+                if(in_array($c['referencia'],['proctor_revisado','relativa_revisada','proctor_externo','relativa_externa'],true)){
+                    $id=(int)$p['referencia_revisada_id'];$refMethod=in_array($c['referencia'],['proctor_revisado','proctor_externo'],true)?'proctor':'relativa';
+                    $ref=$reviewedSources[$id]??=$this->fieldReferenceByMode($c['referencia'],$id,$write);
                     if($ref['material_id']!==$material||$ref['metodo']!==$refMethod)throw new InvalidArgumentException('Referencia revisada de otro material o método');
                     $r['referencia_revisada']=$ref;
-                    $r['fuentes']=$ref['fuentes'];
+                    $r['fuentes']=$ref['fuentes']??[];
                     if($refMethod==='proctor'){
                         $dmcs=$ref['valores']['dmcs_kg_m3'];$r['resultados']['dmcs_kg_m3']=$dmcs;$r['resultados']['compactacion_pct']=100*$dry/$dmcs;
                     }else{
@@ -280,7 +280,9 @@ final class TechnicalFormRecord {
                 if($action==='aprobado_piloto'&&$kind==='resultado'&&in_array($r['registro']['ensayo_codigo'],['S14','S15'],true)){
                     $snapshot=$r['contenido']['referencia_revisada']??null;
                     if(!is_array($snapshot)||!isset($snapshot['id']))throw new InvalidArgumentException('Aprobación piloto de densidad requiere referencia revisada registrada al capturar');
-                    $current=$this->pilotReference((int)$snapshot['id'],true);
+                    $mode=$r['contenido']['contexto']['comunes']['referencia']??'';
+                    if(!in_array($mode,['proctor_revisado','relativa_revisada','proctor_externo','relativa_externa'],true))throw new InvalidArgumentException('Modo de referencia no revisado');
+                    $current=$this->fieldReferenceByMode($mode,(int)$snapshot['id'],true);
                     if($current!==$snapshot)throw new RuntimeException('Referencia de terreno cambió; revisar dependencias',409);
                 }
             }else throw new InvalidArgumentException('Acción no admitida');
@@ -369,17 +371,80 @@ final class TechnicalFormRecord {
         return $v+['id'=>$id,'creado_por'=>(int)$row['actor_id'],'creado_el'=>$row['creado_el']];
     }
 
-    public function fieldReferenceCandidates(int $ot,int $material,string $method):array{
+
+    private function externalReady():void{
+        $this->reviewReady();$p=$this->db->connection();
+        $q=$p->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='lab_referencias_externas_piloto' AND ENGINE='InnoDB'");
+        if((int)$q->fetchColumn()!==1)throw new RuntimeException('Aplicar migración CL-011.3 en copia de pruebas',409);
+    }
+    public function createExternalReference(int $actor,array $input):array{
+        $this->externalReady();$v=TechnicalForm::externalReferenceData($input);$c=$v['documento_original'];$p=$this->db->connection();
+        $key=hash('sha256',json_encode(array_map(static fn($s)=>mb_strtolower($s),[$c['laboratorio'],$c['informe'],$c['version_documento'],$c['muestra'],$c['metodo']]),JSON_THROW_ON_ERROR));
+        $json=json_encode($v,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);$hash=hash('sha256',$json);
+        $p->beginTransaction();
+        try{
+            $q=$p->prepare('SELECT id FROM lab_materiales WHERE id=? FOR UPDATE');$q->execute([$v['material_id']]);
+            if(!$q->fetchColumn())throw new InvalidArgumentException('Material inexistente');
+            $q=$p->prepare('SELECT id,actor_id,contenido_hash FROM lab_referencias_externas_piloto WHERE material_id=? AND documento_clave=? FOR UPDATE');$q->execute([$v['material_id'],$key]);$existing=$q->fetch();
+            if($existing){
+                if((int)$existing['actor_id']!==$actor||!hash_equals($existing['contenido_hash'],$hash))throw new RuntimeException('Documento ya registrado; consultar registro existente. No sobrescribir versión.',409);
+                $p->commit();return ['id'=>(int)$existing['id'],'repetido'=>true,'emision_oficial'=>false];
+            }
+            $q=$p->prepare('INSERT INTO lab_referencias_externas_piloto(material_id,metodo,documento_clave,contenido_hash,actor_id) VALUES(?,?,?,?,?)');$q->execute([$v['material_id'],$v['metodo'],$key,$hash,$actor]);$id=(int)$p->lastInsertId();
+            $q=$p->prepare('UPDATE lab_referencias_externas_piloto SET datos=? WHERE id=?');$q->execute([$this->db->reportCrypto()->encryptBytes($id,$json,'lab_referencia_externa_piloto'),$id]);
+            $p->commit();return ['id'=>$id,'repetido'=>false,'emision_oficial'=>false];
+        }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
+    }
+    public function externalReferenceDetail(int $id,bool $lock=false):array{
+        $this->externalReady();$p=$this->db->connection();$q=$p->prepare('SELECT * FROM lab_referencias_externas_piloto WHERE id=?'.($lock?' FOR UPDATE':''));$q->execute([$id]);$r=$q->fetch();
+        if(!$r)throw new InvalidArgumentException('Referencia externa inexistente');
+        $json=$this->db->reportCrypto()->decryptBytes($id,$r['datos'],'lab_referencia_externa_piloto');
+        if(!hash_equals($r['contenido_hash'],hash('sha256',$json)))throw new RuntimeException('Contenido externo inconsistente',409);
+        $v=json_decode($json,true,512,JSON_THROW_ON_ERROR);
+        if(($v['material_id']??null)!==(int)$r['material_id']||($v['metodo']??null)!==$r['metodo']||($v['origen']??null)!=='externo'||($v['emision_oficial']??null)!==false)throw new RuntimeException('Referencia externa inconsistente',409);
+        $review=null;
+        if($r['estado']!=='pendiente'){
+            $review=json_decode($this->db->reportCrypto()->decryptBytes($id,$r['revision_datos'],'lab_revision_externa_piloto'),true,512,JSON_THROW_ON_ERROR);
+            if(($review['estado']??null)!==$r['estado']||($review['revisor_id']??null)!==(int)$r['revisor_id']||($review['contenido_hash']??null)!==$r['contenido_hash']||(int)$r['revisor_id']===(int)$r['actor_id'])throw new RuntimeException('Revisión externa inconsistente',409);
+        }
+        return $v+['id'=>$id,'estado'=>$r['estado'],'hash'=>$r['contenido_hash'],'creado_por'=>(int)$r['actor_id'],'creado_el'=>$r['creado_el'],'revisado_el'=>$r['revisado_el'],'revision'=>$review];
+    }
+    public function reviewExternalReference(int $id,int $actor,string $hash,string $decision,string $note,bool $confirmed):array{
+        $this->externalReady();$note=self::reviewNote($note);
+        if(!in_array($decision,['revisada','rechazada'],true)||($decision==='revisada'&&!$confirmed))throw new InvalidArgumentException('Decisión o confirmación de cotejo inválida');
+        $p=$this->db->connection();$p->beginTransaction();
+        try{
+            $v=$this->externalReferenceDetail($id,true);
+            if($v['estado']!=='pendiente'||$v['creado_por']===$actor||!hash_equals($v['hash'],$hash))throw new RuntimeException('Requiere otro usuario y registro pendiente sin cambios',409);
+            $review=['estado'=>$decision,'revisor_id'=>$actor,'contenido_hash'=>$hash,'nota'=>$note,'cotejo_declarado'=>$confirmed,'alcance'=>'solo_pruebas'];
+            $cipher=$this->db->reportCrypto()->encryptBytes($id,json_encode($review,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE),'lab_revision_externa_piloto');
+            $q=$p->prepare("UPDATE lab_referencias_externas_piloto SET estado=?,revisor_id=?,revision_datos=?,revisado_el=CURRENT_TIMESTAMP WHERE id=? AND estado='pendiente'");$q->execute([$decision,$actor,$cipher,$id]);
+            if($q->rowCount()!==1)throw new RuntimeException('Referencia ya revisada',409);
+            $p->commit();return ['id'=>$id,'estado'=>$decision,'emision_oficial'=>false];
+        }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
+    }
+    private function externalReference(int $id,bool $lock=false):array{
+        $v=$this->externalReferenceDetail($id,$lock);
+        if($v['estado']!=='revisada'||($v['revision']['cotejo_declarado']??false)!==true)throw new InvalidArgumentException('Referencia externa no revisada');
+        return $v;
+    }
+    private function fieldReferenceByMode(string $mode,int $id,bool $lock=false):array{
+        return in_array($mode,['proctor_externo','relativa_externa'],true)?$this->externalReference($id,$lock):$this->pilotReference($id,$lock);
+    }
+
+    public function fieldReferenceCandidates(int $ot,int $material,string $method,string $origin='propio'):array{
         $this->reviewReady();
-        if(!in_array($method,['proctor','relativa'],true))throw new InvalidArgumentException('Método de referencia inválido');
+        if(!in_array($method,['proctor','relativa'],true)||!in_array($origin,['propio','externo'],true))throw new InvalidArgumentException('Método u origen de referencia inválido');
+        if($origin==='externo')$this->externalReady();
         $p=$this->db->connection();$q=$p->prepare("SELECT m.id FROM lab_materiales m JOIN ot_obra_vinculos v ON v.obra_id=m.obra_id JOIN ot_ordenes o ON o.id=v.ot_id WHERE m.id=? AND o.id=? AND o.estado<>'cancelada'");
         $q->execute([$material,$ot]);if(!$q->fetchColumn())throw new InvalidArgumentException('Material y OT no corresponden a la misma obra activa');
-        $q=$p->prepare('SELECT id FROM lab_referencia_piloto WHERE material_id=? AND metodo=? ORDER BY id DESC LIMIT 100');$q->execute([$material,$method]);$out=[];$excluded=0;
+        $sql=$origin==='externo'?"SELECT id FROM lab_referencias_externas_piloto WHERE material_id=? AND metodo=? AND estado='revisada' ORDER BY id DESC LIMIT 100":'SELECT id FROM lab_referencia_piloto WHERE material_id=? AND metodo=? ORDER BY id DESC LIMIT 100';
+        $q=$p->prepare($sql);$q->execute([$material,$method]);$out=[];$excluded=0;
         foreach($q->fetchAll() as $row){
-            try{$v=$this->pilotReference((int)$row['id']);}
+            try{$v=$origin==='externo'?$this->externalReference((int)$row['id']):$this->pilotReference((int)$row['id']);}
             catch(InvalidArgumentException $e){$excluded++;continue;}
             catch(RuntimeException $e){if($e->getCode()!==409)throw $e;$excluded++;continue;}
-            $out[]=['id'=>$v['id'],'metodo'=>$v['metodo'],'valores'=>$v['valores'],'fuentes'=>$v['fuentes'],'creado_el'=>$v['creado_el']];
+            $out[]=['id'=>$v['id'],'metodo'=>$v['metodo'],'origen'=>$origin,'valores'=>$v['valores'],'fuentes'=>$v['fuentes']??[],'documento'=>$origin==='externo'?array_intersect_key($v['documento_original'],array_flip(['laboratorio','informe','version_documento','muestra','fecha_informe'])):null,'creado_el'=>$v['creado_el']];
         }
         return ['referencias'=>$out,'excluidas'=>$excluded,'limite'=>100,'emision_oficial'=>false];
     }

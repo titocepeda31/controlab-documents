@@ -16,7 +16,7 @@ final class TechnicalFormController {
     public function catalog(Request $r,Response $s): Response {
         Security::requireRole('administrador');
         return Http::json($s,['definiciones'=>TechnicalForm::catalog(),
-            'terreno'=>TechnicalForm::fieldSchema(),'exploracion'=>TechnicalForm::explorationSchema(),'hidraulica'=>TechnicalForm::waterSchema(),'guardado_habilitado'=>($this->config['technical_forms_test_write']??false)===true]);
+            'referencia_externa'=>TechnicalForm::externalReferenceSchema(),'terreno'=>TechnicalForm::fieldSchema(),'exploracion'=>TechnicalForm::explorationSchema(),'hidraulica'=>TechnicalForm::waterSchema(),'guardado_habilitado'=>($this->config['technical_forms_test_write']??false)===true]);
     }
     private function payload(array $a): array {
         if(!is_string($a['definicion_id']??null)||!is_array($a['entrada']??null))
@@ -65,7 +65,8 @@ final class TechnicalFormController {
             $ot=filter_var($a['ot_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
             $mat=filter_var($a['material_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
             if($ot===false||$mat===false||!is_string($a['metodo_referencia']??null))throw new InvalidArgumentException('Completa OT, material y método');
-            return Http::json($s,$model->fieldReferenceCandidates($ot,$mat,$a['metodo_referencia']));
+            $origin=$a['origen']??'propio';if(!is_string($origin))throw new InvalidArgumentException('Origen inválido');
+            return Http::json($s,$model->fieldReferenceCandidates($ot,$mat,$a['metodo_referencia'],$origin));
         }
         if(($a['accion']??null)==='listar'){
             if(!$enabled)throw new RuntimeException('Solo entorno de pruebas',403);
@@ -119,6 +120,16 @@ final class TechnicalFormController {
         $a=Http::jsonBody($r);$m=new \Demo\Models\TechnicalFormRecord($this->db);$actor=(int)$u['id'];
         $id=filter_var($a['id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
         $action=$a['accion']??null;$kind=$a['tipo']??null;
+        if($action==='crear_externa'){
+            if(!is_array($a['entrada']??null))throw new InvalidArgumentException('Datos externos requeridos');
+            return Http::json($s,$m->createExternalReference($actor,$a['entrada']),201);
+        }
+        if($action==='ver_externa'||$action==='revisar_externa'){
+            if($id===false)throw new InvalidArgumentException('ID externo inválido');
+            if($action==='ver_externa')return Http::json($s,$m->externalReferenceDetail($id));
+            if(!is_string($a['hash']??null)||!is_string($a['decision']??null)||!is_string($a['nota']??null))throw new InvalidArgumentException('Revisión externa incompleta');
+            return Http::json($s,$m->reviewExternalReference($id,$actor,$a['hash'],$a['decision'],$a['nota'],($a['confirmado']??false)===true));
+        }
         if($action==='crear_referencia'){
             $first=filter_var($a['resultado_1']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
             $second=isset($a['resultado_2'])?filter_var($a['resultado_2'],FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]):null;
