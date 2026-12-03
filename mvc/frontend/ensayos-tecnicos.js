@@ -499,7 +499,7 @@ $('depRevoke').onclick=async()=>{
 
 let drOt=null,drCursor=null,drBusy=false,drSelected=new Set(),drPreview=null,lrSelected=new Set(),lrCursor=null,lrOt=null,reportCatalog={},xrSelected=new Set(),erSelected=new Set(),xrCursor=null,erCursor=null;
 const drStatus=t=>$('densityReportStatus').textContent=t;
-function drButtons(){$('densityReportFind').disabled=drBusy;$('densityReportNext').disabled=drBusy||drCursor===null;$('densityReportPreview').disabled=drBusy||(drSelected.size+lrSelected.size+xrSelected.size+erSelected.size)===0||drSelected.size>60||lrSelected.size>20;$('densityReportPrint').disabled=drBusy||!drPreview;$('labReportFind').disabled=drBusy;$('labReportNext').disabled=drBusy||lrCursor===null;$('extraReportFind').disabled=drBusy;$('expReportFind').disabled=drBusy;$('extraReportNext').disabled=drBusy||xrCursor===null;$('expReportNext').disabled=drBusy||erCursor===null;}
+function drButtons(){$('densityReportFind').disabled=drBusy;$('densityReportNext').disabled=drBusy||drCursor===null;$('densityReportPreview').disabled=drBusy||(drSelected.size+lrSelected.size+xrSelected.size+erSelected.size)===0||drSelected.size>60||lrSelected.size>20;$('densityReportPrint').disabled=drBusy||!drPreview;$('densityReportPdf').disabled=drBusy||!drPreview;$('labReportFind').disabled=drBusy;$('labReportNext').disabled=drBusy||lrCursor===null;$('extraReportFind').disabled=drBusy;$('expReportFind').disabled=drBusy;$('extraReportNext').disabled=drBusy||xrCursor===null;$('expReportNext').disabled=drBusy||erCursor===null;}
 function drInvalidate(){drPreview=null;$('densityReportOutput').replaceChildren();drButtons();}
 function drReset(){drOt=null;drCursor=null;drSelected.clear();lrSelected.clear();xrSelected.clear();erSelected.clear();xrCursor=null;erCursor=null;$('extraReportChoices').replaceChildren();$('expReportChoices').replaceChildren();lrCursor=null;lrOt=null;$('labReportChoices').replaceChildren();$('labReportNote').value='';$('densityReportHeader').replaceChildren();$('densityReportChoices').replaceChildren();drInvalidate();}
 function drHeader(h){return 'OT '+(h.numero_ot||'#'+h.ot_id)+' | Cliente OT: '+h.cliente_ot+' | Obra: '+h.obra_ot+' | '+h.direccion_ot+', '+h.comuna_ot+' | Empresa actual: '+h.empresa_actual;}
@@ -679,6 +679,23 @@ async function drGenerate(print=false){
  if(print){document.body.classList.add('density-report-print');try{window.print();}finally{document.body.classList.remove('density-report-print');}}
  }catch(e){drStatus(e.message);}finally{drBusy=false;drButtons();}
 }
+
+async function drDownloadPdf(){
+ if(drBusy||!drPreview||drOt!==$('densityReportOt').value)return;
+ const ot=drOt,body={accion:'informe_compuesto_pdf',ot_id:ot,laboratorio:[...lrSelected],terreno:[...drSelected],complementarios:[...xrSelected],exploraciones:[...erSelected],tipo_informe:$('reportType').value,justificacion:$('labReportNote').value};
+ const current=()=>JSON.stringify([drOt,$('densityReportOt').value,[...lrSelected],[...drSelected],[...xrSelected],[...erSelected],$('reportType').value,$('labReportNote').value]);
+ const key=current();drBusy=true;drButtons();
+ try{
+ const response=await fetch('./api/ensayos-tecnicos/revision',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({...body,csrf})});
+ if(!response.ok){const error=await response.json();throw Error(error.error||'No se generó el PDF');}
+ if(!response.headers.get('Content-Type')?.startsWith('application/pdf'))throw Error('Respuesta PDF inválida');
+ const blob=await response.blob();if(current()!==key)return;
+ const url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='controlab-piloto-ot-'+ot+'.pdf';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ drStatus('PDF preliminar generado en servidor. No válido para emisión.');
+ }catch(e){drInvalidate();drStatus(e.message);}finally{drBusy=false;drButtons();}
+}
+$('densityReportPdf').onclick=drDownloadPdf;
+
 $('densityReportOt').oninput=drReset;$('densityReportFind').onclick=()=>drFind();$('densityReportNext').onclick=()=>drFind(true);$('densityReportPreview').onclick=()=>drGenerate();$('densityReportPrint').onclick=()=>drGenerate(true);
 
 (async()=>{try{const s=await api('/session',{});if(!s.autenticado||!['administrador','laboratorista','digitador'].includes(s.rol))throw Error('Acceso técnico de pruebas requerido');csrf=s.csrf;
