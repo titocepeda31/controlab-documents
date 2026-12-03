@@ -236,7 +236,19 @@ verify($report['paginas'][0]['encabezado']===$report['paginas'][2]['encabezado']
 verify(count(array_filter($model->densityReportCandidates(1)['controles'],fn($v)=>$v['elegible']))>=14,'candidatos revisados');
 try{$model->densityReport(1,[$rid]);throw new LogicException('Histórico elegible');}catch(RuntimeException $e){verify($e->getCode()===409,'histórico bloqueado');}
 try{$model->densityReport(1,[$ids[0],$ids[0]]);throw new LogicException('Duplicado elegible');}catch(InvalidArgumentException){}
+$p->exec(file_get_contents(__DIR__.'/../../database/crear_vinculo_ensayos_ot.sql'));
+foreach(['S01','S13'] as $code)$model->changeCompetence(1,2,$code,'otorgada',$expiry,'CI');
+$cbrId=$record['id'];$cbrDetail=$model->reviewDetail('resultado',$cbrId);$cbrSource=$cbrDetail['contenido']['fuentes']['proctor']['resultado_id'];
+foreach([$g['id'],$cbrSource,$cbrId] as $rId){$rv=$model->reviewDetail('resultado',$rId);$model->reviewAction('resultado',$rId,1,'solicitado',$rv['hash'],'CI');$model->reviewAction('resultado',$rId,2,'aprobado_piloto',$rv['hash'],'CI',true);}
+$labIds=[$g['id'],$cbrId,$extreme['S11'],$extreme['S12']];
+try{$model->composedReport(1,$labIds,$ids);throw new LogicException('Antecedente sin justificación');}catch(InvalidArgumentException){}
+$combined=$model->composedReport(1,$labIds,$ids,'Antecedentes de misma obra ficticia, selección explícita');
+verify($combined['cantidad']===18&&count($combined['paginas'])===7,'composición 4 ensayos + 14 controles');
+verify($combined['paginas'][0]['seccion']==='laboratorio'&&$combined['paginas'][1]['metodo']==='S13'&&count($combined['paginas'][4]['controles'])===6&&$combined['paginas'][6]['fin_informe']===true,'secciones y numeración global');
+verify($combined['paginas'][0]['ensayo']['es_antecedente']===true&&$combined['paginas'][0]['ensayo']['ot_origen']===null,'sin atribución falsa a OT');
+verify(count(array_filter($model->labReportCandidates(1)['ensayos'],fn($x)=>$x['elegible']))>=4,'candidatos laboratorio');
 $model->revokePilotReference('externo',$nr['id'],2,'CI revoca informe');
+try{$model->composedReport(1,$labIds,$ids,'CI');throw new LogicException('Combinado inválido');}catch(RuntimeException $e){verify($e->getCode()===409,'bloqueo combinado');}
 try{$model->densityReport(1,$ids);throw new LogicException('Informe con fuente revocada');}catch(RuntimeException $e){verify($e->getCode()===409,'referencia revocada bloquea regeneración');}
 $model->changeCompetence(1,2,'S02','revocada',null,'CI revoca');
 try{$model->requireCompetence(2,'S02');throw new LogicException('Revocación ignorada');}catch(RuntimeException $e){verify($e->getCode()===403,'revocación inmediata');}

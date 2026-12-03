@@ -163,6 +163,17 @@ final class TechnicalFormController {
             if(!is_array($a['resultados']??null))throw new InvalidArgumentException('Selecciona resultados');
             return Http::json($s,$m->densityReport($ot,$a['resultados']));
         }
+        if(in_array($action,['informe_laboratorio_candidatos','informe_compuesto_previo'],true)){
+            $ot=filter_var($a['ot_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            if($ot===false)throw new InvalidArgumentException('OT inválida');
+            if($action==='informe_laboratorio_candidatos'){
+                $after=filter_var($a['despues']??0,FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);
+                if($after===false)throw new InvalidArgumentException('Cursor inválido');
+                return Http::json($s,$m->labReportCandidates($ot,$after));
+            }
+            if(!is_array($a['laboratorio']??null)||!is_array($a['terreno']??null)||!is_string($a['justificacion']??''))throw new InvalidArgumentException('Selección inválida');
+            return Http::json($s,$m->composedReport($ot,$a['laboratorio'],$a['terreno'],$a['justificacion']??''));
+        }
         if($action==='crear_externa'){
             if(!is_array($a['entrada']??null))throw new InvalidArgumentException('Datos externos requeridos');
             return Http::json($s,$m->createExternalReference($actor,$a['entrada']),201);
