@@ -222,7 +222,7 @@ function fieldInit(schema,enabled){
 function fieldReferenceUI(){
  const root=$('fieldCommon'),type=root.querySelector('[data-field="referencia"]')?.value;
  if(!type)return;
- const revised=['proctor_revisado','relativa_revisada'].includes(type);
+ const revised=['proctor_revisado','relativa_revisada','proctor_externo','relativa_externa'].includes(type);
  $('fieldRefPicker').hidden=!revised||!fieldEnabled;
  for(const key of ['referencia_revisada_id','aplicabilidad','proctor_id','dmin_id','dmax_id']){
     const visible=key==='referencia_revisada_id'||key==='aplicabilidad'?revised:key==='proctor_id'?type==='proctor':type==='relativa';
@@ -243,10 +243,10 @@ $('fieldFindRefs').onclick=async()=>{
  if(!ot||!mat){fstatus('Indica OT y material antes de buscar.');return;}
  fieldLock(true);
  try{
- const v=await api('/ensayos-tecnicos/terreno',{accion:'referencias',ot_id:ot,material_id:mat,metodo_referencia:type==='proctor_revisado'?'proctor':'relativa'});
+ const v=await api('/ensayos-tecnicos/terreno',{accion:'referencias',ot_id:ot,material_id:mat,metodo_referencia:type.startsWith('proctor')?'proctor':'relativa',origen:type.endsWith('_externo')?'externo':'propio'});
  if(get('ot_id')!==ot||get('material_id')!==mat||get('referencia')!==type)return;
  const list=$('fieldRefOptions'),summary=$('fieldRefSummary');list.replaceChildren();summary.replaceChildren();
- for(const r of v.referencias){const desc=Object.entries(r.valores).map(([k,x])=>k+' '+x).join(' / ')+' · fuentes '+r.fuentes.map(s=>'#'+s.resultado_id+' v'+s.version).join(', ');
+ for(const r of v.referencias){const desc=Object.entries(r.valores).map(([k,x])=>k+' '+x).join(' / ')+(r.origen==='externo'?' · '+r.documento.laboratorio+' / '+r.documento.informe+' v'+r.documento.version_documento:' · fuentes '+r.fuentes.map(s=>'#'+s.resultado_id+' v'+s.version).join(', '));
  const o=el('option');o.value=String(r.id);o.label=desc;list.append(o);
  const line=el('div','d-flex gap-2 align-items-center mb-1');line.append(el('span','', '#'+r.id+' · '+desc));const b=el('button','btn btn-sm btn-outline-primary','Usar común');b.type='button';b.onclick=()=>{if(fieldFrozen||fieldBusy)return;root.querySelector('[data-field="referencia_revisada_id"]').value=String(r.id);$('fieldOutput').replaceChildren();fstatus('Referencia común #'+r.id+' seleccionada.');};line.append(b);summary.append(line);}
  fstatus(v.referencias.length+' referencias revisadas disponibles; '+v.excluidas+' excluidas. Máximo '+v.limite+'.');
@@ -259,7 +259,7 @@ function fieldInput(){
 function fieldShow(v){
  const output=$('fieldOutput');output.replaceChildren(el('h3','',v.guardado?'Controles guardados':'Resultados preliminares / recuperados'));
  const wrap=el('div','table-responsive');const table=el('table','table table-sm');const head=el('thead');const h=el('tr');for(const x of ['Control','Ubicación','Estructura','Capa','Material','Procedencia','H (%)','D. húmeda (kg/m³)','D. seca (kg/m³)','Compactación (%)','DR (%)','Referencia revisada','Registro'])h.append(el('th','',x));head.append(h);table.append(head);const b=el('tbody');
- for(const r of v.controles){const p=r.contexto.punto,d=r.resultados,tr=el('tr');for(const x of [p.codigo,p.ubicacion,p.estructura,p.capa,r.contexto.material?.nombre,r.contexto.material?.procedencia,d.humedad_pct,d.dch_kg_m3,d.dcs_kg_m3,d.compactacion_pct,d.densidad_relativa_pct,r.referencia_revisada?.id,r.id])tr.append(el('td','',x==null?'—':typeof x==='number'?x.toLocaleString('es-CL',{maximumFractionDigits:3}):String(x)));b.append(tr);
+ for(const r of v.controles){const p=r.contexto.punto,d=r.resultados,tr=el('tr');for(const x of [p.codigo,p.ubicacion,p.estructura,p.capa,r.contexto.material?.nombre,r.contexto.material?.procedencia,d.humedad_pct,d.dch_kg_m3,d.dcs_kg_m3,d.compactacion_pct,d.densidad_relativa_pct,r.referencia_revisada?(r.referencia_revisada.origen==='externo'?'Externa ':'Propia ')+r.referencia_revisada.id:null,r.id])tr.append(el('td','',x==null?'—':typeof x==='number'?x.toLocaleString('es-CL',{maximumFractionDigits:3}):String(x)));b.append(tr);
  for(const msg of r.avisos||[])output.append(el('p','small text-secondary',p.codigo+': '+msg));}table.append(b);wrap.append(table);output.prepend(wrap);
 }
 function fieldLock(on){fieldBusy=on;for(const e of $('fieldForm').querySelectorAll('input,select,button'))if(e.id!=='fieldNew')e.disabled=on||fieldFrozen&&!['fieldSave','fieldList'].includes(e.id);$('fieldNew').disabled=on;$('fieldSave').disabled=on||fieldSaved;}
@@ -404,8 +404,38 @@ $('reviewSubmit').onclick=()=>reviewRun('solicitado');$('reviewReturn').onclick=
 $('reviewRefCreate').onclick=async()=>{if(reviewBusy)return;reviewLock(true);try{const method=$('reviewRefMethod').value;const r=await api('/ensayos-tecnicos/revision',{accion:'crear_referencia',metodo:method,resultado_1:$('reviewRefFirst').value,resultado_2:method==='relativa'?$('reviewRefSecond').value:null,nota:$('reviewNote').value});$('reviewRefId').value=r.id;reviewStatus('Referencia piloto '+r.id+' registrada.');}catch(e){reviewStatus(e.message);}finally{reviewLock(false);}};
 $('reviewRefLoad').onclick=async()=>{if(reviewBusy)return;reviewLock(true);try{const r=await api('/ensayos-tecnicos/revision',{accion:'ver_referencia',id:$('reviewRefId').value});$('reviewRefOutput').replaceChildren(el('pre','small',JSON.stringify(r,null,2)));reviewStatus('Referencia recuperada.');}catch(e){reviewStatus(e.message);}finally{reviewLock(false);}};
 
+
+let externalRecord=null,externalBusy=false;
+const externalStatus=t=>$('externalStatus').textContent=t;
+function externalFieldsMode(){
+ const root=$('externalFields'),method=root.querySelector('[data-field="metodo"]').value;
+ for(const key of ['energia','dmcs','ho_pct','dmin','dmax']){
+ const e=root.querySelector('[data-field="'+key+'"]'),show=['energia','dmcs','ho_pct'].includes(key)?method==='proctor':method==='relativa';
+ e.closest('label').hidden=!show;if(!show)e.value='';
+ }
+}
+function externalButtons(){const pending=externalRecord?.estado==='pendiente';$('externalApprove').disabled=externalBusy||!pending;$('externalReject').disabled=externalBusy||!pending;for(const id of ['externalCreate','externalLoad'])$(id).disabled=externalBusy;}
+function externalInit(schema){fmake(schema,$('externalFields'));$('externalFields').querySelector('[data-field="fecha_informe"]').type='date';$('externalFields').querySelector('[data-field="metodo"]').onchange=externalFieldsMode;externalFieldsMode();$('externalWorkspace').hidden=false;}
+function externalShow(v){externalRecord=v;const root=$('externalDetail');root.replaceChildren(el('h3','mt-3','Externa #'+v.id+' — '+v.estado),el('pre','small',JSON.stringify(v,null,2)));externalButtons();}
+async function externalLoad(){
+ const id=$('externalId').value;externalRecord=null;$('externalDetail').replaceChildren();externalBusy=true;externalButtons();
+ try{const v=await api('/ensayos-tecnicos/revision',{accion:'ver_externa',id});if($('externalId').value===id)externalShow(v);externalStatus('Referencia recuperada.');}catch(e){externalStatus(e.message);}finally{externalBusy=false;externalButtons();}
+}
+$('externalForm').onsubmit=async e=>{
+ e.preventDefault();if(externalBusy)return;if(!confirm('Registrar referencia externa ficticia, sin modificar registros previos. ¿Continuar?'))return;
+ externalBusy=true;externalButtons();try{const v=await api('/ensayos-tecnicos/revision',{accion:'crear_externa',entrada:read($('externalFields'))});$('externalId').value=String(v.id);await externalLoad();}catch(e){externalStatus(e.message);}finally{externalBusy=false;externalButtons();}
+};
+$('externalLoad').onclick=externalLoad;$('externalId').oninput=()=>{externalRecord=null;$('externalDetail').replaceChildren();externalButtons();};
+async function externalReview(decision){
+ if(externalBusy||!externalRecord)return;const v=externalRecord,note=$('externalNote').value.trim();
+ if(!note||(decision==='revisada'&&!$('externalConfirm').checked)){externalStatus('Registra evidencia y confirma cotejo si apruebas.');return;}
+ if(!confirm('Registrar decisión '+decision+' (piloto). ¿Continuar?'))return;
+ externalBusy=true;externalButtons();try{await api('/ensayos-tecnicos/revision',{accion:'revisar_externa',id:v.id,hash:v.hash,decision,nota:note,confirmado:$('externalConfirm').checked});$('externalId').value=String(v.id);$('externalNote').value='';$('externalConfirm').checked=false;await externalLoad();}catch(e){externalStatus(e.message);}finally{externalBusy=false;externalButtons();}
+}
+$('externalApprove').onclick=()=>externalReview('revisada');$('externalReject').onclick=()=>externalReview('rechazada');
+
 (async()=>{try{const s=await api('/session',{});if(!s.autenticado||s.rol!=='administrador')throw Error('Acceso de administrador de pruebas requerido');csrf=s.csrf;
  const v=await api('/ensayos-tecnicos/definiciones');defs=v.definiciones;for(const d of defs){const o=el('option','',d.nombre);o.value=d.id;$('definition').append(o);}
- $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);expInit(v.exploracion,v.guardado_habilitado);waterInit(v.hidraulica,v.guardado_habilitado);$('reviewWorkspace').hidden=!v.guardado_habilitado;
+ $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);expInit(v.exploracion,v.guardado_habilitado);waterInit(v.hidraulica,v.guardado_habilitado);$('reviewWorkspace').hidden=!v.guardado_habilitado;if(v.guardado_habilitado)externalInit(v.referencia_externa);
  }catch(e){notice(e.message+' — ingresa desde el sistema existente.');}})();
 })();

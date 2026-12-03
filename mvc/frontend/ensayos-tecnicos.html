@@ -70,4 +70,11 @@
 <hr><h3>Referencia revisada piloto</h3><label>Método<select id="reviewRefMethod" class="form-select"><option value="proctor">Proctor</option><option value="relativa">Densidad relativa</option></select></label><label>ID Proctor o mínima<input id="reviewRefFirst" class="form-control" inputmode="numeric"></label><label>ID máxima (solo relativa)<input id="reviewRefSecond" class="form-control" inputmode="numeric"></label><button id="reviewRefCreate" class="btn btn-outline-primary mt-2">Crear referencia revisada</button>
 <label class="mt-3">ID referencia piloto<input id="reviewRefId" class="form-control" inputmode="numeric"></label><button id="reviewRefLoad" class="btn btn-outline-primary mt-2">Consultar referencia</button><div id="reviewRefOutput"></div>
 <p id="reviewStatus" role="status" class="mt-3"></p></section>
+<section id="externalWorkspace" class="card mt-4 p-3" hidden><h2>Referencias externas — piloto</h2>
+<p class="alert alert-warning">Transcribir desde documento ficticio. No adjunta ni autentica el PDF. Un segundo usuario debe cotejar original, método, unidades y material. No autoriza uso oficial.</p>
+<form id="externalForm"><div id="externalFields" class="row g-2"></div><button id="externalCreate" type="submit" class="btn btn-primary mt-2">Registrar pendiente de revisión</button></form>
+<hr><label>ID referencia externa<input id="externalId" class="form-control" inputmode="numeric"></label><button id="externalLoad" type="button" class="btn btn-outline-primary mt-2">Consultar referencia</button>
+<div id="externalDetail"></div><label>Motivo / evidencia de cotejo<textarea id="externalNote" class="form-control" maxlength="2000"></textarea></label>
+<label class="mt-2"><input type="checkbox" id="externalConfirm"> Declaro haber cotejado el documento original, datos, unidades, método y aplicabilidad en piloto.</label>
+<div><button id="externalApprove" type="button" disabled class="btn btn-primary">Marcar revisada</button> <button id="externalReject" type="button" disabled class="btn btn-outline-danger">Rechazar</button></div><p id="externalStatus" role="status"></p></section>
 </main><script src="./ensayos-tecnicos.js" defer></script></body></html>

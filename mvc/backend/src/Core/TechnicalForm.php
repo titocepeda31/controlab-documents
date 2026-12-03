@@ -563,6 +563,49 @@ final class TechnicalForm {
 
 
 
+
+    public static function externalReferenceSchema():array{
+        $t=static fn($key,$label,$required=true,$max=180)=>['key'=>$key,'label'=>$label,'type'=>'text','required'=>$required,'max_length'=>$max];
+        $n=static fn($key,$label,$required=false,$min=0,$max=4000)=>['key'=>$key,'label'=>$label,'type'=>'decimal','required'=>$required,'min'=>$min,'max'=>$max];
+        $s=static fn($key,$label,$options)=>['key'=>$key,'label'=>$label,'type'=>'select','required'=>true,'options'=>$options];
+        return [$n('material_id','ID material de obra',true,1,9007199254740991),
+            $s('metodo','Método de referencia',['proctor','relativa']),
+            $t('laboratorio','Laboratorio emisor'),$t('informe','Número del informe',true,80),$t('version_documento','Versión / revisión original',true,80),
+            $t('fecha_informe','Fecha informe (AAAA-MM-DD)',true,10),$t('muestra','Identificación muestra externa'),
+            $t('procedencia','Procedencia y descripción del material según informe',true,500),
+            $t('norma_declarada','Método(s) y edición según informe'),$t('acreditacion_declarada','Acreditación / alcance declarado o no informado'),
+            $t('documento','Referencia de archivo original y página(s)',true,500),$t('sha256_documento','SHA-256 del original (declarado, opcional)',false,64),
+            $t('aplicabilidad','Justificación de correspondencia con material de obra',true,500),
+            $s('unidad','Unidad original de densidad',['kg_m3','g_cm3']),
+            $t('energia','Energía Proctor: normal / modificado (solo Proctor)',false,30),
+            $n('dmcs','DMCS (solo Proctor)'),$n('ho_pct','Humedad óptima % (solo Proctor)',false,0,200),
+            $n('dmin','Densidad mínima (solo relativa)'),$n('dmax','Densidad máxima (solo relativa)')];
+    }
+    public static function externalReferenceData(array $input):array{
+        $schema=self::externalReferenceSchema();$c=self::fields($schema,$input);
+        foreach($schema as $f)if($f['required']&&$f['type']==='text'&&trim($c[$f['key']])==='')throw new InvalidArgumentException('Completa '.$f['label']);
+        if(floor($c['material_id'])!==$c['material_id'])throw new InvalidArgumentException('ID material entero requerido');
+        $c['material_id']=(int)$c['material_id'];
+        $d=\DateTimeImmutable::createFromFormat('!Y-m-d',$c['fecha_informe']);
+        if(!$d||$d->format('Y-m-d')!==$c['fecha_informe'])throw new InvalidArgumentException('Fecha de informe inválida');
+        if($c['sha256_documento']!==null&&!preg_match('/^[a-fA-F0-9]{64}$/D',$c['sha256_documento']))throw new InvalidArgumentException('SHA-256 declarado inválido');
+        if($c['sha256_documento']!==null)$c['sha256_documento']=strtolower($c['sha256_documento']);
+        $factor=$c['unidad']==='g_cm3'?1000:1;
+        $density=static function(?float $v)use($factor):float{
+            if($v===null||$v*$factor<=0||$v*$factor>4000)throw new InvalidArgumentException('Densidad inválida en unidad seleccionada');
+            return $v*$factor;
+        };
+        if($c['metodo']==='proctor'){
+            if(!in_array($c['energia'],['normal','modificado'],true)||$c['ho_pct']===null||$c['dmin']!==null||$c['dmax']!==null)throw new InvalidArgumentException('Proctor requiere energía, DMCS y humedad óptima; no mezclar extremos');
+            $values=['dmcs_kg_m3'=>$density($c['dmcs']),'ho_pct'=>$c['ho_pct']];
+        }else{
+            if($c['energia']!==null||$c['dmcs']!==null||$c['ho_pct']!==null)throw new InvalidArgumentException('No mezclar datos Proctor y densidades extremas');
+            $min=$density($c['dmin']);$max=$density($c['dmax']);if($min>=$max)throw new InvalidArgumentException('Máxima debe superar mínima');
+            $values=['dmin_kg_m3'=>$min,'dmax_kg_m3'=>$max];
+        }
+        return ['alcance'=>'referencia_externa_piloto','origen'=>'externo','material_id'=>$c['material_id'],'metodo'=>$c['metodo'],'documento_original'=>$c,'valores'=>$values,'emision_oficial'=>false];
+    }
+
     public static function fieldSchema():array {
         $n=static fn($key,$label,$unit='',$required=true,$min=0,$max=1000000)=>['key'=>$key,'label'=>$label,'type'=>'decimal','unit'=>$unit,'required'=>$required,'min'=>$min,'max'=>$max];
         $t=static fn($key,$label,$required=true,$max=180)=>['key'=>$key,'label'=>$label,'type'=>'text','required'=>$required,'max_length'=>$max];
@@ -572,7 +615,7 @@ final class TechnicalForm {
             $t('fecha','Fecha de ensayo (AAAA-MM-DD)',true,10),$t('estructura','Estructura común'),$t('capa','Capa común'),
             $t('sector','Sector/tramo común'),$t('ejecutor','Laboratorista'),$t('equipo','Identificación equipo'),
             $t('calibracion','Referencia de calibración/verificación'),
-            $s('referencia','Referencia de compactación',['sin_referencia','proctor_revisado','relativa_revisada','proctor','relativa']),
+            $s('referencia','Referencia de compactación',['sin_referencia','proctor_revisado','relativa_revisada','proctor_externo','relativa_externa','proctor','relativa']),
             $id('referencia_revisada_id','ID referencia revisada común'),$t('aplicabilidad','Justificación de aplicabilidad de referencia revisada',false,500),
             $id('proctor_id','ID resultado Proctor'),$id('dmin_id','ID resultado densidad mínima'),$id('dmax_id','ID resultado densidad máxima')],
             'punto'=>[$t('codigo','Código del control',true,80),$t('ubicacion','Ubicación precisa (referencia física)'),
@@ -605,7 +648,7 @@ final class TechnicalForm {
         foreach(['ot_id','material_id','proctor_id','dmin_id','dmax_id','referencia_revisada_id'] as $key)if($c[$key]!==null&&floor($c[$key])!==$c[$key])throw new InvalidArgumentException('ID entero requerido: '.$key);
         $date=\DateTimeImmutable::createFromFormat('!Y-m-d',$c['fecha']);
         if(!$date||$date->format('Y-m-d')!==$c['fecha'])throw new InvalidArgumentException('Fecha inválida');
-        $reviewed=in_array($c['referencia'],['proctor_revisado','relativa_revisada'],true);
+        $reviewed=in_array($c['referencia'],['proctor_revisado','relativa_revisada','proctor_externo','relativa_externa'],true);
         if(!$reviewed&&($c['referencia_revisada_id']!==null||$c['aplicabilidad']!==null))throw new InvalidArgumentException('No mezclar referencias revisadas y directas');
         $out=[];$seen=[];
         foreach($rows as $i=>$row){

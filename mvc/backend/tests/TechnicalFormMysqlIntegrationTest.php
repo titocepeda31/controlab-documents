@@ -173,4 +173,21 @@ $p->prepare("UPDATE lab_resultados SET estado='anulado' WHERE id=?")->execute([$
 verify(count($model->fieldReferenceCandidates(1,1,'proctor')['referencias'])===0,'fuente invalidada excluida');
 try{$model->fieldBatch('S14',$c,$rr,1,false);throw new LogicException('Fuente invalidada');}catch(InvalidArgumentException){}
 verify($model->reviewDetail('resultado',$refControl)['contenido']['referencia_revisada']['id']===$pr['id'],'histórico intacto');
+require_once __DIR__.'/ReferenciasExternasTest.php';
+$p->exec(file_get_contents(__DIR__.'/../../database/crear_referencias_externas_piloto.sql'));
+$ext=externalInput();$external=$model->createExternalReference(1,$ext);$eid=$external['id'];
+verify($model->createExternalReference(1,$ext)['repetido']===true,'idempotencia externa');
+$extBad=$ext;$extBad['dmcs']=2.2;try{$model->createExternalReference(1,$extBad);throw new LogicException('Documento sobrescrito');}catch(RuntimeException $e){verify($e->getCode()===409,'no sobrescritura');}
+$detail=$model->externalReferenceDetail($eid);verify($detail['estado']==='pendiente','estado inicial externo');
+verify(count($model->fieldReferenceCandidates(1,1,'proctor','externo')['referencias'])===0,'pendiente excluida');
+try{$model->reviewExternalReference($eid,1,$detail['hash'],'revisada','CI',true);throw new LogicException('Autoaprobación externa');}catch(RuntimeException $e){verify($e->getCode()===409,'segundo usuario externo');}
+$model->reviewExternalReference($eid,2,$detail['hash'],'revisada','Cotejo ficticio',true);
+verify(count($model->fieldReferenceCandidates(1,1,'proctor','externo')['referencias'])===1,'externa revisada elegible');
+verify(count($model->fieldReferenceCandidates(1,2,'proctor','externo')['referencias'])===0,'externa otro material');
+[$cx,$rx]=fieldInput(1);$cx['referencia']='proctor_externo';$cx['referencia_revisada_id']=$eid;$cx['aplicabilidad']='CI';$rx[0]['punto']['codigo']='EXT-P';$rx[0]['client_uuid']='80000000-0000-4000-8000-000000000001';
+$x=$model->fieldBatch('S14',$cx,$rx,1,true);verify(abs($x['controles'][0]['resultados']['compactacion_pct']-100*1800/2100)<1e-8,'compactación externa');
+$rid=$x['controles'][0]['id'];$rv=$model->reviewDetail('resultado',$rid);verify($rv['contenido']['referencia_revisada']['origen']==='externo'&&$rv['contenido']['referencia_revisada']['documento_original']['informe']==='CI-EXT','instantánea externa');
+$model->reviewAction('resultado',$rid,1,'solicitado',$rv['hash'],'CI');$model->reviewAction('resultado',$rid,2,'aprobado_piloto',$rv['hash'],'CI',true);
+$ext['informe']='CI-EXT-RECH';$reject=$model->createExternalReference(1,$ext);$rd=$model->externalReferenceDetail($reject['id']);$model->reviewExternalReference($reject['id'],2,$rd['hash'],'rechazada','No corresponde',false);
+$cx['referencia_revisada_id']=$reject['id'];try{$model->fieldBatch('S14',$cx,$rx,1,false);throw new LogicException('Referencia rechazada');}catch(InvalidArgumentException){}
 echo "OK MariaDB: persistencia cifrada, recarga, idempotencia, conflicto y rollback\n";
