@@ -88,9 +88,10 @@ final class TechnicalFormRecord {
         if(($write||$needsRef)&&($c['ot_id']===null||$c['material_id']===null))throw new InvalidArgumentException('Selecciona OT y material existentes');
         if(!$write&&!$needsRef)return ['controles'=>$records,'guardado'=>false];
         if($write){
-            if($method==='S35'){
-                $q=$pdo->query("SELECT nombre,familia FROM lab_ensayos_catalogo WHERE codigo='S35'");$catalog=$q->fetch();
-                if(!$catalog||$catalog['nombre']!=='Absorción de terreno (sanitaria)'||$catalog['familia']!=='Terreno')throw new RuntimeException('Aplicar catálogo S35 en pruebas o revisar conflicto de código',409);
+            $catalogNames=['S35'=>'Absorción de terreno (sanitaria)','S36'=>'Penetrómetro instrumental (procedimiento por confirmar)','S37'=>'Espesor de carpetas','S38'=>'Condición de filtro'];
+            if(isset($catalogNames[$method])){
+                $q=$pdo->prepare("SELECT nombre,familia FROM lab_ensayos_catalogo WHERE codigo=?");$q->execute([$method]);$catalog=$q->fetch();
+                if(!$catalog||$catalog['nombre']!==$catalogNames[$method]||$catalog['familia']!=='Terreno')throw new RuntimeException('Aplicar catálogo '.$method.' en pruebas o revisar conflicto de código',409);
             }
             $count=(int)$pdo->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('lab_materiales','lab_material_detalle','lab_tipos_material','lab_puntos_control','lab_ejecuciones','lab_resultados','lab_form_envios','ot_ordenes','ot_obra_vinculos') AND ENGINE='InnoDB'")->fetchColumn();
             if($count!==9)throw new RuntimeException('Esquema de terreno no preparado',409);
@@ -138,12 +139,13 @@ final class TechnicalFormRecord {
         }catch(\Throwable $e){if($write&&$pdo->inTransaction())$pdo->rollBack();throw $e;}
     }
     public function waterResults(int $ot):array{
-        $q=$this->db->connection()->prepare("SELECT r.id,r.version,r.datos,e.ensayo_codigo FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id JOIN lab_puntos_control p ON p.id=e.punto_id WHERE p.ot_id=? AND r.estado='borrador' AND e.ensayo_codigo IN ('S17','S35') ORDER BY r.id DESC LIMIT 100");
+        $q=$this->db->connection()->prepare("SELECT r.id,r.version,r.datos,e.ensayo_codigo FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id JOIN lab_puntos_control p ON p.id=e.punto_id WHERE p.ot_id=? AND r.estado='borrador' AND e.ensayo_codigo IN ('S17','S35','S18','S36','S37','S38') ORDER BY r.id DESC LIMIT 100");
         $q->execute([$ot]);$out=[];
         foreach($q->fetchAll() as $row){
             if(!is_string($row['datos'])||!\Demo\Core\ReportCrypto::isEncrypted($row['datos']))continue;
             $v=json_decode($this->db->reportCrypto()->decryptBytes((int)$row['id'],$row['datos'],'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
-            if(($v['definicion_id']??null)!==$row['ensayo_codigo'].'-hidraulica-piloto-v1')continue;
+            $suffix=in_array($row['ensayo_codigo'],['S17','S35'],true)?'-hidraulica-piloto-v1':'-complementario-piloto-v1';
+            if(($v['definicion_id']??null)!==$row['ensayo_codigo'].$suffix)continue;
             $out[]=$v+['id'=>(int)$row['id'],'version'=>(int)$row['version']];
         }return $out;
     }

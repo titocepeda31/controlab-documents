@@ -126,4 +126,12 @@ foreach(['S17','S35'] as $i=>$code){
 }
 $waterRecovered=$model->waterResults(1);verify(count($waterRecovered)===2&&$waterRecovered[0]['contexto']['material']['procedencia']==='Empréstito ficticio','recarga hidráulica');
 verify(count($model->fieldResults(1))===16,'no mezcla densidades');
+require_once __DIR__.'/ComplementariosTest.php';
+$p->exec(file_get_contents(__DIR__.'/../../database/agregar_controles_complementarios.sql'));
+foreach(['S18','S36','S37','S38'] as $i=>$code){
+ $uuid='60000000-0000-4000-8000-00000000000'.($i+1);$input=extraInput($code);
+ $savedExtra=$model->waterSave($code,$input,1,$uuid);$againExtra=$model->waterSave($code,$input,1,$uuid);
+ verify($againExtra['controles'][0]['repetido']&&$savedExtra['controles'][0]['id']===$againExtra['controles'][0]['id'],'idempotencia complementarios');
+}
+verify(count($model->waterResults(1))===6&&count($model->fieldResults(1))===16,'recuperación complementarios separada');
 echo "OK MariaDB: persistencia cifrada, recarga, idempotencia, conflicto y rollback\n";
