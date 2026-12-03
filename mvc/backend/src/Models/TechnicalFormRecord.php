@@ -222,6 +222,82 @@ final class TechnicalFormRecord {
     }
 
 
+
+    public static function competenceCodes():array{
+        return ['S01','S02','S03','S04','S09','S10','S11','S12','S13','S14','S15','S16','S17','S18','S35','S36','S37','S38','REF_PROCTOR','REF_RELATIVA','EXT_PROCTOR','EXT_RELATIVA'];
+    }
+    private function competenceReady():void{
+        $q=$this->db->connection()->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('usuarios','usuario_perfiles','lab_competencias_piloto') AND ENGINE='InnoDB'");
+        if((int)$q->fetchColumn()!==3)throw new RuntimeException('Aplicar migración CL-011.4 en copia de pruebas',409);
+    }
+    private function technicalUser(int $id,bool $lock=false):array{
+        $q=$this->db->connection()->prepare('SELECT u.id,u.activo,p.rol,p.version_credenciales FROM usuarios u JOIN usuario_perfiles p ON p.usuario_id=u.id WHERE u.id=?'.($lock?' FOR UPDATE':''));
+        $q->execute([$id]);$r=$q->fetch();
+        if(!$r)throw new InvalidArgumentException('Usuario con perfil inexistente');
+        return $r;
+    }
+    private function lastCompetence(int $user,string $code,bool $lock=false):array|false{
+        $q=$this->db->connection()->prepare('SELECT * FROM lab_competencias_piloto WHERE usuario_id=? AND codigo=? ORDER BY id DESC LIMIT 1'.($lock?' FOR UPDATE':''));
+        $q->execute([$user,$code]);return $q->fetch();
+    }
+    private function competenceEvidence(array $row):array{
+        $v=json_decode($this->db->reportCrypto()->decryptBytes((int)$row['id'],$row['datos'],'lab_competencia_piloto'),true,512,JSON_THROW_ON_ERROR);
+        foreach(['usuario_id','actor_id'] as $k)if(($v[$k]??null)!==(int)$row[$k])throw new RuntimeException('Competencia inconsistente',409);
+        foreach(['codigo','accion','rol_objetivo','vigente_hasta'] as $k)if(($v[$k]??null)!==$row[$k])throw new RuntimeException('Competencia inconsistente',409);
+        return $v;
+    }
+    private function competenceIsActive(array $user,array $row,array $evidence):bool{
+        return (int)$user['activo']===1&&in_array($user['rol'],['administrador','laboratorista'],true)&&$row['rol_objetivo']===$user['rol']&&
+            $row['accion']==='otorgada'&&$row['vigente_hasta']>=gmdate('Y-m-d')&&($evidence['version_credenciales']??null)===(int)$user['version_credenciales'];
+    }
+    public function requireCompetence(int $actor,string $code):array{
+        $this->competenceReady();
+        if(!in_array($code,self::competenceCodes(),true))throw new RuntimeException('Competencia técnica no definida',403);
+        $lock=$this->db->connection()->inTransaction();$u=$this->technicalUser($actor,$lock);
+        $row=$this->lastCompetence($actor,$code,$lock);
+        if(!$row)throw new RuntimeException('No tienes autorización piloto para '.$code,403);
+        $e=$this->competenceEvidence($row);
+        if(!$this->competenceIsActive($u,$row,$e))throw new RuntimeException('Autorización piloto no vigente para '.$code,403);
+        return ['competencia_id'=>(int)$row['id'],'codigo'=>$code,'vigente_hasta'=>$row['vigente_hasta'],'usuario_id'=>$actor,'rol'=>$u['rol']];
+    }
+    public function changeCompetence(int $actor,int $target,string $code,string $action,?string $expiry,string $note):array{
+        $this->competenceReady();$note=self::reviewNote($note);
+        if($actor===$target||!in_array($code,self::competenceCodes(),true)||!in_array($action,['otorgada','revocada'],true))throw new InvalidArgumentException('No se permite autoasignar competencias; selecciona usuario y código válidos');
+        if($action==='otorgada'){
+            $d=is_string($expiry)?\DateTimeImmutable::createFromFormat('!Y-m-d',$expiry):false;
+            if(!$d||$d->format('Y-m-d')!==$expiry||$expiry<gmdate('Y-m-d')||$expiry>gmdate('Y-m-d',strtotime('+1 year')))throw new InvalidArgumentException('Vigencia entre hoy UTC y un año');
+        }elseif($expiry!==null)throw new InvalidArgumentException('Revocación sin fecha de vigencia');
+        $p=$this->db->connection();$p->beginTransaction();
+        try{
+            // Orden de bloqueo estable para dos administradores concurrentes.
+            $ids=[$actor,$target];sort($ids,SORT_NUMERIC);$users=[];foreach($ids as $id)$users[$id]=$this->technicalUser($id,true);
+            if((int)$users[$actor]['activo']!==1||$users[$actor]['rol']!=='administrador')throw new RuntimeException('Solo administrador activo gestiona competencias',403);
+            $u=$users[$target];$prev=$this->lastCompetence($target,$code,true);
+            if($action==='otorgada'&&((int)$u['activo']!==1||!in_array($u['rol'],['administrador','laboratorista'],true)))throw new InvalidArgumentException('Solo administrador o laboratorista activo puede recibir competencia');
+            if($action==='revocada'&&(!$prev||$prev['accion']!=='otorgada'))throw new RuntimeException('No hay competencia otorgada para revocar',409);
+            $role=$action==='otorgada'?$u['rol']:$prev['rol_objetivo'];
+            $q=$p->prepare('INSERT INTO lab_competencias_piloto(usuario_id,codigo,accion,rol_objetivo,vigente_hasta,actor_id) VALUES(?,?,?,?,?,?)');
+            $q->execute([$target,$code,$action,$role,$expiry,$actor]);$id=(int)$p->lastInsertId();
+            $e=['usuario_id'=>$target,'codigo'=>$code,'accion'=>$action,'rol_objetivo'=>$role,'vigente_hasta'=>$expiry,'actor_id'=>$actor,'version_credenciales'=>(int)$u['version_credenciales'],'nota'=>$note,'alcance'=>'solo_pruebas'];
+            $q=$p->prepare('UPDATE lab_competencias_piloto SET datos=? WHERE id=?');$q->execute([$this->db->reportCrypto()->encryptBytes($id,json_encode($e,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE),'lab_competencia_piloto'),$id]);
+            $p->commit();return ['id'=>$id,'accion'=>$action,'codigo'=>$code,'emision_oficial'=>false];
+        }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
+    }
+    public function competenceStatus(int $user):array{
+        $this->competenceReady();$u=$this->technicalUser($user);$out=[];
+        foreach(self::competenceCodes() as $code){
+            $r=$this->lastCompetence($user,$code);if(!$r)continue;$e=$this->competenceEvidence($r);
+            $out[]=['id'=>(int)$r['id'],'codigo'=>$code,'accion'=>$r['accion'],'vigente_hasta'=>$r['vigente_hasta'],'vigente'=>$this->competenceIsActive($u,$r,$e),'actor_id'=>(int)$r['actor_id'],'fecha'=>$r['creado_el'],'nota'=>$e['nota']];
+        }
+        return ['usuario_id'=>$user,'rol'=>$u['rol'],'activo'=>(int)$u['activo']===1,'competencias'=>$out,'codigos'=>self::competenceCodes(),'emision_oficial'=>false];
+    }
+    public function competenceHistory(int $user,string $code):array{
+        $this->competenceReady();if(!in_array($code,self::competenceCodes(),true))throw new InvalidArgumentException('Código inválido');
+        $q=$this->db->connection()->prepare('SELECT * FROM lab_competencias_piloto WHERE usuario_id=? AND codigo=? ORDER BY id DESC LIMIT 100');$q->execute([$user,$code]);$out=[];
+        foreach($q->fetchAll() as $row)$out[]=$this->competenceEvidence($row)+['id'=>(int)$row['id'],'fecha'=>$row['creado_el']];
+        return ['historial'=>$out,'limite'=>100];
+    }
+
     private function reviewReady():void{
         $p=$this->db->connection();
         $count=(int)$p->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('lab_resultados','lab_ejecuciones','lab_exploraciones','lab_revision_piloto','lab_referencia_piloto','lab_muestras','lab_materiales') AND ENGINE='InnoDB'")->fetchColumn();
@@ -271,11 +347,12 @@ final class TechnicalFormRecord {
         try{
             $r=$this->reviewRecord($kind,$id,true);
             if($r['registro']['estado']!=='borrador'||!hash_equals($r['hash'],$expected))throw new RuntimeException('Registro no vigente o cambió desde la consulta',409);
-            $state=$r['revision'];$author=(int)$r['registro']['autor'];
+            $state=$r['revision'];$author=(int)$r['registro']['autor'];$competence=null;
             if($action==='solicitado'){
                 if($state!=='borrador'||$actor!==$author)throw new RuntimeException('Solo autor puede solicitar revisión de borrador',409);
             }elseif(in_array($action,['devuelto','aprobado_piloto'],true)){
                 if($state!=='solicitado'||$actor===$author)throw new RuntimeException('Requiere solicitud y segundo usuario diferente del autor',409);
+                $competence=$this->requireCompetence($actor,$kind==='exploracion'?'S16':$r['registro']['ensayo_codigo']);
                 if($action==='aprobado_piloto'&&(!$confirmed||($r['contenido']['requiere_repeticion']??false)===true))throw new InvalidArgumentException('Confirma revisión o resuelve repetición pendiente');
                 if($action==='aprobado_piloto'&&$kind==='resultado'&&in_array($r['registro']['ensayo_codigo'],['S14','S15'],true)){
                     $snapshot=$r['contenido']['referencia_revisada']??null;
@@ -286,7 +363,7 @@ final class TechnicalFormRecord {
                     if($current!==$snapshot)throw new RuntimeException('Referencia de terreno cambió; revisar dependencias',409);
                 }
             }else throw new InvalidArgumentException('Acción no admitida');
-            $event=$this->reviewEvent($kind,$id,$action,$actor,$r['hash'],['nota'=>$note,'revision_confirmada'=>$confirmed,'alcance'=>'solo_pruebas']);
+            $event=$this->reviewEvent($kind,$id,$action,$actor,$r['hash'],['nota'=>$note,'revision_confirmada'=>$confirmed,'competencia'=>$competence,'alcance'=>'solo_pruebas']);
             $p->commit();return ['evento_id'=>$event,'revision'=>$action,'emision_oficial'=>false];
         }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
     }
@@ -325,6 +402,8 @@ final class TechnicalFormRecord {
     public function createPilotReference(int $actor,string $method,int $first,?int $second,string $note):array{
         $this->reviewReady();$note=self::reviewNote($note);$p=$this->db->connection();$p->beginTransaction();
         try{
+            if(!in_array($method,['proctor','relativa'],true))throw new InvalidArgumentException('Método inválido');
+            $competence=$this->requireCompetence($actor,$method==='proctor'?'REF_PROCTOR':'REF_RELATIVA');
             if($method==='proctor'&&$second===null){
                 $a=$this->reviewedDensity($first,['S09'=>[TechnicalForm::PN,'dmcs'],'S10'=>[TechnicalForm::PM,'dmcs']],true);$sources=[$a];$values=['dmcs_kg_m3'=>$a['valor_kg_m3']];
             }elseif($method==='relativa'&&$second!==null&&$first!==$second){
@@ -339,7 +418,7 @@ final class TechnicalFormRecord {
             $q->execute([(int)$material,$method,$first,$second]);$existing=$q->fetchColumn();
             if($existing){$p->commit();return ['id'=>(int)$existing,'repetido'=>true,'emision_oficial'=>false];}
             $q=$p->prepare('INSERT INTO lab_referencia_piloto(material_id,metodo,resultado_1,resultado_2,actor_id) VALUES(?,?,?,?,?)');$q->execute([(int)$material,$method,$first,$second,$actor]);$id=(int)$p->lastInsertId();
-            $payload=['alcance'=>'referencia_revisada_piloto','metodo'=>$method,'material_id'=>(int)$material,'fuentes'=>$sources,'valores'=>$values,'nota'=>$note,'emision_oficial'=>false];
+            $payload=['alcance'=>'referencia_revisada_piloto','metodo'=>$method,'material_id'=>(int)$material,'fuentes'=>$sources,'valores'=>$values,'nota'=>$note,'competencia_creacion'=>$competence,'emision_oficial'=>false];
             $q=$p->prepare('UPDATE lab_referencia_piloto SET datos=? WHERE id=?');$q->execute([$this->db->reportCrypto()->encryptBytes($id,json_encode($payload,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE),'lab_referencia_piloto'),$id]);
             $p->commit();return ['id'=>$id,'repetido'=>false,'emision_oficial'=>false];
         }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
@@ -416,7 +495,8 @@ final class TechnicalFormRecord {
         try{
             $v=$this->externalReferenceDetail($id,true);
             if($v['estado']!=='pendiente'||$v['creado_por']===$actor||!hash_equals($v['hash'],$hash))throw new RuntimeException('Requiere otro usuario y registro pendiente sin cambios',409);
-            $review=['estado'=>$decision,'revisor_id'=>$actor,'contenido_hash'=>$hash,'nota'=>$note,'cotejo_declarado'=>$confirmed,'alcance'=>'solo_pruebas'];
+            $competence=$this->requireCompetence($actor,$v['metodo']==='proctor'?'EXT_PROCTOR':'EXT_RELATIVA');
+            $review=['estado'=>$decision,'revisor_id'=>$actor,'contenido_hash'=>$hash,'nota'=>$note,'cotejo_declarado'=>$confirmed,'competencia'=>$competence,'alcance'=>'solo_pruebas'];
             $cipher=$this->db->reportCrypto()->encryptBytes($id,json_encode($review,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE),'lab_revision_externa_piloto');
             $q=$p->prepare("UPDATE lab_referencias_externas_piloto SET estado=?,revisor_id=?,revision_datos=?,revisado_el=CURRENT_TIMESTAMP WHERE id=? AND estado='pendiente'");$q->execute([$decision,$actor,$cipher,$id]);
             if($q->rowCount()!==1)throw new RuntimeException('Referencia ya revisada',409);

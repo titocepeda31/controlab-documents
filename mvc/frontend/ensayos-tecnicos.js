@@ -1,7 +1,7 @@
 (()=>{'use strict';
 const $=id=>document.getElementById(id);
 const el=(tag,cls='',txt='')=>{const e=document.createElement(tag);e.className=cls;e.textContent=txt;return e;};
-let csrf='',defs=[],active=null,uuid=null,busy=false,saved=false;
+let csrf='',defs=[],active=null,uuid=null,busy=false,saved=false,technicalUserId=null,technicalRole=null;
 function notice(t){$('notice').textContent=t;}
 async function api(path,body){
  const opt={credentials:'same-origin',cache:'no-store'};
@@ -376,7 +376,7 @@ let reviewRecord=null,reviewBusy=false;
 const reviewStatus=t=>$('reviewStatus').textContent=t;
 const reviewReset=()=>{reviewRecord=null;$('reviewDetail').replaceChildren();$('reviewCorrection').hidden=true;for(const id of ['reviewSubmit','reviewReturn','reviewApprove'])$(id).disabled=true;};
 function reviewLock(on){reviewBusy=on;for(const id of ['reviewLoad','reviewRefCreate','reviewRefLoad','reviewCorrect'])$(id).disabled=on;reviewButtons();}
-function reviewButtons(){const state=reviewRecord?.revision,eligible=reviewRecord?.registro.estado==='borrador';$('reviewSubmit').disabled=reviewBusy||!eligible||state!=='borrador';$('reviewReturn').disabled=reviewBusy||!eligible||state!=='solicitado';$('reviewApprove').disabled=$('reviewReturn').disabled;}
+function reviewButtons(){const state=reviewRecord?.revision,eligible=reviewRecord?.registro.estado==='borrador',own=Number(reviewRecord?.registro.autor)===technicalUserId,code=reviewRecord?.tipo==='exploracion'?'S16':reviewRecord?.registro.ensayo_codigo;$('reviewSubmit').disabled=reviewBusy||!eligible||state!=='borrador'||!own;$('reviewReturn').disabled=reviewBusy||!eligible||state!=='solicitado'||own||!myCompetence.has(code);$('reviewApprove').disabled=$('reviewReturn').disabled;}
 function reviewFill(root,values){for(const e of root.querySelectorAll('[data-field]')){const v=values[e.dataset.field];if(v!==null&&v!==undefined)e.value=String(v);}}
 function reviewShow(v){
  reviewRecord=v;const root=$('reviewDetail');root.replaceChildren(el('h3','',v.tipo+' #'+v.registro.id+' · versión '+v.registro.version+' · '+v.revision));
@@ -384,7 +384,7 @@ function reviewShow(v){
  for(const e of v.historial)root.append(el('p','small',e.creado_el+' · usuario '+e.actor_id+' · '+e.accion+' — '+e.detalle.nota));
  $('reviewCorrection').hidden=true;
  const d=defs.find(d=>d.id===v.contenido.definicion_id);
- if(v.tipo==='resultado'&&v.revision==='devuelto'&&v.registro.estado==='borrador'&&d&&['S01','S02','S03','S04'].includes(d.ensayo_codigo)){
+ if(Number(v.registro.autor)===technicalUserId&&v.tipo==='resultado'&&v.revision==='devuelto'&&v.registro.estado==='borrador'&&d&&['S01','S02','S03','S04'].includes(d.ensayo_codigo)){
   $('reviewFields').replaceChildren();$('reviewTables').replaceChildren();for(const fieldDef of d.campos)$('reviewFields').append(field(fieldDef));reviewFill($('reviewFields'),v.contenido.mediciones.campos);
   for(const t of d.tablas){const original=v.contenido.mediciones.tablas[t.key];const section=table({...t,min_rows:original.length,max_rows:original.length},()=>{});$('reviewTables').append(section);[...section.querySelectorAll('[data-row]')].forEach((row,i)=>reviewFill(row,original[i]));}
   $('reviewCorrection').hidden=false;
@@ -414,7 +414,7 @@ function externalFieldsMode(){
  e.closest('label').hidden=!show;if(!show)e.value='';
  }
 }
-function externalButtons(){const pending=externalRecord?.estado==='pendiente';$('externalApprove').disabled=externalBusy||!pending;$('externalReject').disabled=externalBusy||!pending;for(const id of ['externalCreate','externalLoad'])$(id).disabled=externalBusy;}
+function externalButtons(){const pending=externalRecord?.estado==='pendiente'&&Number(externalRecord?.creado_por)!==technicalUserId&&myCompetence.has(externalRecord?.metodo==='proctor'?'EXT_PROCTOR':'EXT_RELATIVA');$('externalApprove').disabled=externalBusy||!pending;$('externalReject').disabled=externalBusy||!pending;for(const id of ['externalCreate','externalLoad'])$(id).disabled=externalBusy;}
 function externalInit(schema){fmake(schema,$('externalFields'));$('externalFields').querySelector('[data-field="fecha_informe"]').type='date';$('externalFields').querySelector('[data-field="metodo"]').onchange=externalFieldsMode;externalFieldsMode();$('externalWorkspace').hidden=false;}
 function externalShow(v){externalRecord=v;const root=$('externalDetail');root.replaceChildren(el('h3','mt-3','Externa #'+v.id+' — '+v.estado),el('pre','small',JSON.stringify(v,null,2)));externalButtons();}
 async function externalLoad(){
@@ -434,8 +434,41 @@ async function externalReview(decision){
 }
 $('externalApprove').onclick=()=>externalReview('revisada');$('externalReject').onclick=()=>externalReview('rechazada');
 
-(async()=>{try{const s=await api('/session',{});if(!s.autenticado||s.rol!=='administrador')throw Error('Acceso de administrador de pruebas requerido');csrf=s.csrf;
- const v=await api('/ensayos-tecnicos/definiciones');defs=v.definiciones;for(const d of defs){const o=el('option','',d.nombre);o.value=d.id;$('definition').append(o);}
- $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);expInit(v.exploracion,v.guardado_habilitado);waterInit(v.hidraulica,v.guardado_habilitado);$('reviewWorkspace').hidden=!v.guardado_habilitado;if(v.guardado_habilitado)externalInit(v.referencia_externa);
+
+let myCompetence=new Set(),competenceBusy=false;
+function competenceRender(v,root){
+ root.replaceChildren(el('p','mt-2','Usuario #'+v.usuario_id+' · '+v.rol+' · '+(v.activo?'Activo':'Inactivo')));
+ for(const r of v.competencias)root.append(el('p','small',r.codigo+' — '+(r.vigente?'vigente hasta '+r.vigente_hasta:r.accion+' / no vigente')+' — autorización #'+r.id+' — '+r.nota));
+ if(!v.competencias.length)root.append(el('p','small','Sin competencias asignadas.'));
+}
+async function competenceMine(){
+ try{const v=await api('/ensayos-tecnicos/revision',{accion:'mis_competencias'});myCompetence=new Set(v.competencias.filter(r=>r.vigente).map(r=>r.codigo));competenceRender(v,$('competenceMineOutput'));reviewButtons();externalButtons();}
+ catch(e){myCompetence.clear();reviewButtons();externalButtons();$('competenceStatus').textContent=e.message;}
+}
+function competenceInit(codes){
+ $('competenceWorkspace').hidden=false;$('competenceAdmin').hidden=technicalRole!=='administrador';
+ for(const code of codes){const o=el('option','',code);o.value=code;$('competenceCode').append(o);}
+ $('competenceMine').onclick=competenceMine;competenceMine();
+}
+async function competenceAction(action,decision){
+ if(competenceBusy)return;competenceBusy=true;
+ const status=$('competenceStatus'),id=$('competenceUser').value,code=$('competenceCode').value;
+ try{const body={accion:action,usuario_id:id,codigo:code};
+ if(action==='competencia_cambiar'){body.decision=decision;body.vigente_hasta=decision==='otorgada'?$('competenceExpiry').value:null;body.nota=$('competenceNote').value;if(!confirm('Registrar '+decision+' para usuario #'+id+' / '+code+' solo en piloto. ¿Continuar?'))return;}
+ const v=await api('/ensayos-tecnicos/revision',body);
+ if(action==='competencias')competenceRender(v,$('competenceOutput'));
+ else if(action==='competencia_historial')$('competenceOutput').replaceChildren(el('pre','small',JSON.stringify(v,null,2)));
+ else{competenceRender(await api('/ensayos-tecnicos/revision',{accion:'competencias',usuario_id:id}),$('competenceOutput'));$('competenceNote').value='';}
+ status.textContent='Operación completada.';
+ }catch(e){status.textContent=e.message;}finally{competenceBusy=false;}
+}
+$('competenceList').onclick=()=>competenceAction('competencias');
+$('competenceGrant').onclick=()=>competenceAction('competencia_cambiar','otorgada');
+$('competenceRevoke').onclick=()=>competenceAction('competencia_cambiar','revocada');
+$('competenceHistory').onclick=()=>competenceAction('competencia_historial');
+
+(async()=>{try{const s=await api('/session',{});if(!s.autenticado||!['administrador','laboratorista','digitador'].includes(s.rol))throw Error('Acceso técnico de pruebas requerido');csrf=s.csrf;
+ const v=await api('/ensayos-tecnicos/definiciones');technicalUserId=Number(v.usuario_id);technicalRole=v.rol;defs=v.definiciones;for(const d of defs){const o=el('option','',d.nombre);o.value=d.id;$('definition').append(o);}
+ $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);expInit(v.exploracion,v.guardado_habilitado);waterInit(v.hidraulica,v.guardado_habilitado);$('reviewWorkspace').hidden=!v.guardado_habilitado;if(v.guardado_habilitado){externalInit(v.referencia_externa);competenceInit(v.codigos_competencia);}
  }catch(e){notice(e.message+' — ingresa desde el sistema existente.');}})();
 })();
