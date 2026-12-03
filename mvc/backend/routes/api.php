@@ -99,3 +99,5 @@ $app->post('/api/ensayos-tecnicos/guardar',[$technicalForms,'save']);
 $app->post('/api/ensayos-tecnicos/clasificar',[$technicalForms,'classification']);
 
 $app->post('/api/ensayos-tecnicos/densidad-relativa',[$technicalForms,'relativeDensity']);
+
+$app->post('/api/ensayos-tecnicos/cbr-proctor',[$technicalForms,'cbrProctor']);

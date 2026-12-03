@@ -28,7 +28,7 @@ function table(t){
 }
 function invalidate(){if(saved)return;$('output').replaceChildren();}
 function render(){active=defs.find(d=>d.id===$('definition').value);$('fields').replaceChildren();$('tables').replaceChildren();
- if(!active)return;if(active.referencia_consultada)$('fields').append(el('p','alert alert-warning',active.referencia_consultada+(active.ensayo_codigo==='S01'?' — Solo muestras mixtas y corte de 10, 20, 25, 50 u 80 mm.':'')));for(const f of active.campos)$('fields').append(field(f));for(const t of active.tablas)$('tables').append(table(t));syncTables();invalidate();}
+ if(!active)return;if(active.referencia_consultada)$('fields').append(el('p','alert alert-warning',active.referencia_consultada+(active.ensayo_codigo==='S01'?' — Solo muestras mixtas y corte de 10, 20, 25, 50 u 80 mm.':'')));for(const f of active.campos)$('fields').append(field(f));if(active.ensayo_codigo==='S13'){const b=el('button','btn btn-outline-primary mb-3','Recuperar Proctor guardado');b.type='button';b.onclick=loadCbrProctor;$('fields').append(b);}for(const t of active.tablas)$('tables').append(table(t));syncTables();invalidate();}
 function syncTables(){
  if(!active)return;
  for(const t of active.tablas){if(!t.enabled_when)continue;
@@ -40,11 +40,23 @@ function syncTables(){
   for(const i of section.querySelectorAll('input,select'))i.disabled=hide;
  }
 }
+async function loadCbrProctor(){
+ if(busy||uuid)return;
+ const fields=$('fields');const get=k=>fields.querySelector('[data-field="'+k+'"]');
+ const sample=$('sample').value,id=get('proctor_id').value;
+ if(!sample||!id){notice('Indica ID de muestra en Guardar borrador e ID de resultado Proctor. Disponible solo en entorno de pruebas.');return;}
+ try{const v=await api('/ensayos-tecnicos/cbr-proctor',{muestra_id:sample,resultado_id:id});
+ if(active.ensayo_codigo!=='S13'||get('proctor_id')?.value!==id||$('sample').value!==sample||uuid)return;
+ for(const key of ['energia','metodo','dmcs','ho'])get(key).value=v[key];
+ invalidate();notice('Proctor #'+v.resultado_id+' v'+v.version+' recuperado (piloto).');
+ }catch(e){notice(e.message);}
+}
 function read(root){return Object.fromEntries([...root.querySelectorAll('[data-field]')].map(i=>[i.dataset.field,i.value.trim()]));}
 function input(){return {definicion_id:active.id,entrada:{campos:read($('fields')),tablas:Object.fromEntries([...$('tables').querySelectorAll('[data-table]')].map(t=>[t.dataset.table,t.hidden?[]:[...t.querySelectorAll('[data-row]')].map(read)]))}};}
 function show(v){$('output').replaceChildren(el('h2','h3','Resultados preliminares'));
  for(const [k,n] of Object.entries(v.resultados))$('output').append(el('p','mb-1',k.replace('_',' ')+' : '+(n===null?'No determinado':typeof n==='number'?n.toLocaleString('es-CL',{maximumFractionDigits:6})+' '+(v.unidades?.[k]??'%'):String(n))));
  if(v.curva)renderCurve(v.curva);
+ if(v.probetas_cbr)renderCbr(v);
  if(v.compactacion)renderCompaction(v);
  if(v.lecturas_densidad)renderDensityRows(v.lecturas_densidad);
  if(v.determinaciones)renderAtterberg(v);
@@ -71,6 +83,28 @@ function renderCompaction(v){
  if(v.pico_estimado){const p=v.pico_estimado;mk('circle',{cx:x(p.humedad_pct),cy:y(p.densidad_seca_kg_m3),r:5,fill:'#c77712'});}
  mk('text',{x:330,y:310,'text-anchor':'middle','font-size':12,fill:'currentColor'},'Humedad (%) — densidad seca en kg/m³');$('output').append(svg);
  $('output').append(el('p','small text-secondary','Verde: puntos medidos. Naranja: máximo estimado (si está disponible).'));
+}
+function renderCbr(v){
+ const pts=v.probetas_cbr;
+ technicalTable(['Probeta','Golpes','H antes (%)','H fin comp. (%)','H final (%)','D seca antes (kg/m³)','D seca después (kg/m³)','Expansión (%)','CBR 2,54 (%)','CBR 5,08 (%)','CBR elegido (%)'],pts.map(p=>[p.probeta,p.golpes,p.humedad_antes_pct,p.humedad_despues_pct,p.humedad_final_pct,p.densidad_seca_kg_m3,p.densidad_seca_despues_kg_m3,p.expansion_pct,p.cbr_254_pct,p.cbr_508_pct,p.cbr_seleccionado_pct]));
+ const chart=(series,xlabel,ylabel,extra=[])=>{
+ const colors=['#168579','#805ad5','#bf7512','#3971b7','#b34c63'];const all=series.flatMap(s=>s.data).concat(extra);
+ if(!all.length)return;
+ const xmin=Math.min(...all.map(p=>p[0])),xmax=Math.max(...all.map(p=>p[0])),ymin=0,ymax=Math.max(1,...all.map(p=>p[1]))*1.1;
+ const x=n=>66+539*(n-xmin)/Math.max(xmax-xmin,.001),y=n=>270-240*(n-ymin)/(ymax-ymin);
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 640 320');svg.setAttribute('width','100%');svg.setAttribute('role','img');svg.setAttribute('aria-label',ylabel+' / '+xlabel);
+ const mk=(tag,attrs,txt)=>{const node=document.createElementNS(ns,tag);for(const [k,val] of Object.entries(attrs))node.setAttribute(k,String(val));if(txt!==undefined)node.textContent=txt;svg.append(node);};
+ mk('text',{x:66,y:16,'font-size':12,fill:'currentColor'},ylabel);
+ for(let i=0;i<=5;i++){const a=ymax*i/5,b=xmin+(xmax-xmin)*i/5;mk('line',{x1:66,x2:605,y1:y(a),y2:y(a),stroke:'#aaa','stroke-opacity':'.4'});mk('text',{x:58,y:y(a)+4,'text-anchor':'end','font-size':10,fill:'currentColor'},a.toFixed(1));mk('text',{x:x(b),y:288,'text-anchor':'middle','font-size':10,fill:'currentColor'},b.toFixed(2));}
+ series.forEach((s,i)=>{mk('polyline',{points:s.data.map(p=>x(p[0])+','+y(p[1])).join(' '),fill:'none',stroke:colors[i%5],'stroke-width':2});for(const p of s.data)mk('circle',{cx:x(p[0]),cy:y(p[1]),r:3,fill:colors[i%5]});});
+ for(const p of extra)mk('circle',{cx:x(p[0]),cy:y(p[1]),r:6,fill:'#222',stroke:'#fff','stroke-width':1});
+ mk('text',{x:330,y:310,'text-anchor':'middle','font-size':12,fill:'currentColor'},xlabel);
+ $('output').append(svg);
+ const legend=el('p','small');series.forEach((s,i)=>{const label=el('span','me-3',s.label);label.style.color=colors[i%5];legend.append(label);});$('output').append(legend);
+ };
+ chart(pts.map(p=>({label:p.probeta,data:p.curva.map(q=>[q.penetracion_mm-p.origen_mm,q.tension_mpa])})),'Penetración corregida (mm)','Tensión (MPa)');
+ const values=pts.filter(p=>p.cbr_seleccionado_pct!==null).map(p=>[p.densidad_seca_kg_m3,p.cbr_seleccionado_pct]);
+ chart([{label:'Probetas medidas',data:values}],'Densidad seca antes de inmersión (kg/m³)','CBR (%)',v.resultados.cbr_objetivo===null?[]:[[v.resultados.densidad_objetivo_kg_m3,v.resultados.cbr_objetivo]]);
 }
 function renderAtterberg(v){
  const points=v.determinaciones;if(!points.length)return;

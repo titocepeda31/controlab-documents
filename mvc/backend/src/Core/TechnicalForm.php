@@ -14,7 +14,9 @@ final class TechnicalForm {
     public const PM='S10-mc2022-piloto-v1';
     public const DMIN='S11-mc2022-piloto-v1';
     public const DMAX='S12-mc2022-piloto-v1';
+    public const CBR='S13-mc2022-piloto-v1';
     public static function definition(string $id): array {
+        if($id===self::CBR)return self::cbrDefinition();
         if(in_array($id,[self::PN,self::PM,self::DMIN,self::DMAX],true))return self::densityDefinition($id);
         if ($id === self::LL || $id === self::LP) return self::atterbergDefinition($id);
         if ($id === self::GRAN) return self::granDefinition();
@@ -40,7 +42,7 @@ final class TechnicalForm {
             ]]
         ];
     }
-    public static function catalog(): array { return [self::definition(self::ID),self::definition(self::GRAN),self::definition(self::LL),self::definition(self::LP),self::definition(self::PN),self::definition(self::PM),self::definition(self::DMIN),self::definition(self::DMAX)]; }
+    public static function catalog(): array { return [self::definition(self::ID),self::definition(self::GRAN),self::definition(self::LL),self::definition(self::LP),self::definition(self::PN),self::definition(self::PM),self::definition(self::DMIN),self::definition(self::DMAX),self::definition(self::CBR)]; }
 
     private static function granDefinition(): array {
         $n=static fn($key,$label,$unit='g',$required=true)=>['key'=>$key,'label'=>$label,'type'=>'decimal','unit'=>$unit,'required'=>$required,'min'=>0,'max'=>1000000];
@@ -438,6 +440,128 @@ final class TechnicalForm {
     }
 
 
+
+    private const CBR_DEPTHS=[0.64,1.27,1.91,2.54,3.18,3.81,4.45,5.08,7.62,10.16,12.7];
+    private static function cbrDefinition():array {
+        $num=static fn($key,$label,$unit,$required=true,$min=0,$max=1000000)=>['key'=>$key,'label'=>$label,'type'=>'decimal','unit'=>$unit,'required'=>$required,'min'=>$min,'max'=>$max];
+        $txt=static fn($key,$label,$required=true)=>['key'=>$key,'label'=>$label,'type'=>'text','required'=>$required,'max_length'=>500];
+        $sel=static fn($key,$label,$options)=>['key'=>$key,'label'=>$label,'type'=>'select','options'=>$options,'required'=>true];
+        $fields=[$num('proctor_id','ID resultado Proctor guardado (obligatorio para guardar CBR)','',false,1,9007199254740991),
+            $sel('energia','Energía Proctor',['normal','modificado']),$sel('metodo','Método Proctor',['B','D']),
+            $num('dmcs','DMCS de referencia','kg/m³',true,1,4000),$num('ho','Humedad óptima de referencia','%',true,0,200),
+            $num('objetivo_pct','Densidad objetivo (% de DMCS)','%',true,90,100),
+            $sel('grupo','Grupo AASHTO declarado',['A-1-a','A-1-b','A-2-4','A-2-5','A-2-6','A-2-7','A-3','A-4','A-5','A-6','A-7-5','A-7-6']),
+            $txt('grupo_fuente','Fuente de clasificación de la muestra'),$txt('ejecutor','Ejecutor'),$txt('prensa','Identificación prensa'),
+            $txt('calibracion','Referencia calibración carga y desplazamiento'),$txt('balanza','Balanza'),$txt('horno','Horno'),
+            $txt('pison','Pisón utilizado'),$num('diametro_piston_mm','Diámetro del pistón','mm',true,49.2,50),
+            $txt('sobrecarga_fuente','Especificación / justificación de sobrecarga'),$num('capacidad_n','Capacidad del dispositivo de carga','N',true,1),
+            $txt('observaciones','Observaciones',false)];
+        $rows=[$txt('probeta','Identificación probeta'),$txt('molde','Molde y referencia calibración'),$num('volumen_cm3','Volumen calibrado','cm³',true,1900,2300),
+            $num('tara_g','Tara molde / conjunto','g',true,1),$num('masa_compactada_g','Conjunto + suelo compactado antes de inmersión','g',true,1),
+            $num('masa_inmersa_g','Mismo conjunto + suelo después de drenaje','g',true,1),$num('capas','Capas','',true,1,10),
+            $num('golpes','Golpes por capa','',true,1,100),$num('curado_h','Curado','h'),$num('sobrecarga_kg','Sobrecarga (inmersión y penetración)','kg',true,4.54,100),
+            $num('inmersion_h','Inmersión','h',true,96,96),$num('drenaje_min','Drenaje','min',true,15,15),
+            $num('exp_ini_mm','Lectura expansión inicial','mm'),$num('exp_fin_mm','Lectura expansión final','mm'),
+            $sel('sentido_expansion','Sentido del dial al aumentar altura',['creciente','decreciente']),
+            $num('asiento_n','Carga de asiento (cero de curva)','N',true,0,45),$num('velocidad_mm_min','Velocidad de penetración','mm/min',true,1.27,1.27),
+            $num('origen_mm','Desplazamiento del origen revisado (0 si no requiere)','mm',true,0,7.62),
+            $txt('correccion','Justificación del origen / tangente revisada',false)];
+        foreach(['antes'=>'Antes de compactar','despues'=>'Final de compactación','final'=>'Después de penetración (totalidad de probeta)'] as $k=>$label){
+            foreach(['humeda'=>'Masa húmeda + recipiente','seca'=>'Masa seca + recipiente','tara'=>'Tara recipiente'] as $suffix=>$part)$rows[]=$num($k.'_'.$suffix,$label.' — '.$part,'g');
+        }
+        foreach(self::CBR_DEPTHS as $i=>$depth)$rows[]=$num('carga_'.($i+1),'Carga neta a '.$depth.' mm','N');
+        $rows[]=$num('pico_adicional_n','Carga máxima adicional entre lecturas (si existe)','N',false);
+        $rows[]=$num('pico_adicional_mm','Penetración de máximo adicional','mm',false,0,12.7);
+        return ['id'=>self::CBR,'ensayo_codigo'=>'S13','nombre'=>'CBR con inmersión — piloto','version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,
+            'referencia_consultada'=>'MC-V8 8.102.11 junio 2022, variante inmersión 96 h; cambios 2025 pendientes de contraste',
+            'estado'=>'piloto_no_validado','sujeto'=>'muestra','campos'=>$fields,'tablas'=>[['key'=>'lecturas','label'=>'Probetas CBR (una sección por probeta)','min_rows'=>3,'max_rows'=>5,'campos'=>$rows]]];
+    }
+    private static function cbrResults(array $data):array {
+        $f=$data['campos'];$rows=$data['tablas']['lecturas'];$points=[];$warnings=[];$ids=[];$energies=[];$repeat=false;
+        if($f['proctor_id']!==null&&floor($f['proctor_id'])!==$f['proctor_id'])throw new InvalidArgumentException('ID Proctor debe ser entero');
+        $area=M_PI*$f['diametro_piston_mm']**2/4;
+        $wcalc=static function(array $r,string $k):float{
+            $net=$r[$k.'_seca']-$r[$k.'_tara'];$water=$r[$k.'_humeda']-$r[$k.'_seca'];
+            if($net<=0||$water<0)throw new InvalidArgumentException('Masas de humedad incoherentes: '.$k);
+            if($k!=='final'&&$r[$k.'_humeda']-$r[$k.'_tara']<500)throw new InvalidArgumentException('Muestra de humedad antes/final compactación inferior a 500 g');
+            $w=100*$water/$net;if(!is_finite($w)||$w>200)throw new InvalidArgumentException('Humedad fuera de alcance piloto');
+            return $w;
+        };
+        $target=$f['dmcs']*$f['objetivo_pct']/100;
+        foreach($rows as $i=>$r){
+            if(trim($r['probeta'])===''||isset($ids[$r['probeta']]))throw new InvalidArgumentException('Identificador de probeta vacío o repetido');
+            $ids[$r['probeta']]=true;
+            if($r['capas']!==($f['energia']==='normal'?3.0:5.0)||floor($r['golpes'])!==$r['golpes'])throw new InvalidArgumentException('Capas o golpes incompatibles con energía');
+            $energies[(int)$r['golpes']]=true;
+            $before=$r['masa_compactada_g']-$r['tara_g'];$after=$r['masa_inmersa_g']-$r['tara_g'];
+            if($before<=0||$after<=0)throw new InvalidArgumentException('Masas de probeta incoherentes');
+            $w1=$wcalc($r,'antes');$w2=$wcalc($r,'despues');$w3=$wcalc($r,'final');
+            $dry=1000*$before/$r['volumen_cm3']/(1+($w1+$w2)/200);
+            $dryAfter=1000*$after/$r['volumen_cm3']/(1+$w3/100);
+            if($dry>4000||$dryAfter>4000)throw new InvalidArgumentException('Densidad fuera del alcance piloto');
+            $exp=($r['exp_fin_mm']-$r['exp_ini_mm'])*($r['sentido_expansion']==='creciente'?1:-1);
+            $ratio=100*$dry/$f['dmcs'];
+            if($ratio<90-1e-8||$ratio>100+1e-8){$warnings[]='Probeta '.$r['probeta'].': densidad fuera del rango 90–100% DMCS.';$repeat=true;}
+            if($exp<0)$warnings[]='Probeta '.$r['probeta'].': cambio de altura negativo; revisar dial.';
+            if($r['origen_mm']>0&&trim((string)$r['correccion'])==='')throw new InvalidArgumentException('Justifica corrección del origen');
+            $curve=[['penetracion_mm'=>0.0,'carga_n'=>0.0,'tension_mpa'=>0.0]];
+            foreach(self::CBR_DEPTHS as $j=>$depth){
+                $load=$r['carga_'.($j+1)];if($load>$f['capacidad_n'])throw new InvalidArgumentException('Carga superior a capacidad declarada');
+                $curve[]=['penetracion_mm'=>$depth,'carga_n'=>$load,'tension_mpa'=>round($load/$area,1,PHP_ROUND_HALF_UP)];
+            }
+            if(($r['pico_adicional_n']===null)!==($r['pico_adicional_mm']===null))throw new InvalidArgumentException('Completa carga y penetración del máximo adicional');
+            if($r['pico_adicional_n']!==null){
+                if($r['pico_adicional_n']>$f['capacidad_n']||$r['pico_adicional_n']<max(array_column($curve,'carga_n'))||$r['pico_adicional_mm']<=0||$r['pico_adicional_mm']>=12.7)throw new InvalidArgumentException('Máximo adicional incompatible');
+                foreach($curve as $p)if(abs($p['penetracion_mm']-$r['pico_adicional_mm'])<1e-8)throw new InvalidArgumentException('Máximo adicional coincide con lectura fija');
+                $curve[]=['penetracion_mm'=>$r['pico_adicional_mm'],'carga_n'=>$r['pico_adicional_n'],'tension_mpa'=>round($r['pico_adicional_n']/$area,1,PHP_ROUND_HALF_UP)];
+                usort($curve,static fn($a,$b)=>$a['penetracion_mm']<=>$b['penetracion_mm']);
+            }
+            $at=static function(float $x)use($curve):?float{
+                $prev=null;foreach($curve as $p){
+                    $px=$p['penetracion_mm'];$py=$p['tension_mpa'];
+                    if(abs($px-$x)<1e-8)return $py;
+                    if($prev!==null&&$prev['penetracion_mm']<$x&&$px>$x)return $prev['tension_mpa']+($py-$prev['tension_mpa'])*($x-$prev['penetracion_mm'])/($px-$prev['penetracion_mm']);
+                    $prev=$p;
+                }return null;
+            };
+            $s25=$at(2.54+$r['origen_mm']);$s50=$at(5.08+$r['origen_mm']);
+            $c25=$s25===null?null:100*$s25/6.9;$c50=$s50===null?null:100*$s50/10.3;
+            $selected=null;$choice=null;
+            if($c25===null||$c50===null){$repeat=true;$warnings[]='Probeta '.$r['probeta'].': penetración corregida fuera de datos; no extrapolar en piloto.';}
+            elseif(in_array($f['grupo'],['A-1-a','A-1-b','A-2-4','A-2-6'],true)){$selected=$c50;$choice='5,08';}
+            elseif(in_array($f['grupo'],['A-3','A-2-5','A-2-7'],true)){$selected=max($c25,$c50);$choice=$c25>=$c50?'2,54':'5,08';}
+            elseif($c50>$c25+1e-9){$repeat=true;$warnings[]='Probeta '.$r['probeta'].': CBR 5,08 supera 2,54; requiere ensayo de chequeo.';}
+            else{$selected=$c25;$choice='2,54';}
+            $points[]=['probeta'=>$r['probeta'],'golpes'=>$r['golpes'],'humedad_antes_pct'=>$w1,'humedad_despues_pct'=>$w2,'humedad_final_pct'=>$w3,
+                'densidad_seca_kg_m3'=>$dry,'densidad_seca_despues_kg_m3'=>$dryAfter,'compactacion_pct'=>$ratio,'expansion_pct'=>100*$exp/116.4,
+                'cbr_254_pct'=>$c25,'cbr_508_pct'=>$c50,'cbr_seleccionado_pct'=>$selected,'penetracion_elegida_mm'=>$choice,'origen_mm'=>$r['origen_mm'],'curva'=>$curve];
+        }
+        if(count($energies)<3)throw new InvalidArgumentException('Se requieren al menos tres energías distintas');
+        usort($points,static fn($a,$b)=>$a['densidad_seca_kg_m3']<=>$b['densidad_seca_kg_m3']);
+        $cbrTarget=null;$prev=null;
+        if(!$repeat){
+            foreach($points as $p){
+                if($prev!==null&&abs($p['densidad_seca_kg_m3']-$prev['densidad_seca_kg_m3'])<1e-8){$repeat=true;$warnings[]='Densidades repetidas; requiere revisión.';break;}
+                if($prev!==null&&$p['cbr_seleccionado_pct']<$prev['cbr_seleccionado_pct']){$repeat=true;$warnings[]='Curva CBR-densidad no creciente; revisar.';break;}
+                $prev=$p;
+            }
+            if(!$repeat){
+                $prev=null;foreach($points as $p){
+                    $x=$p['densidad_seca_kg_m3'];$y=$p['cbr_seleccionado_pct'];
+                    if(abs($x-$target)<1e-8){$cbrTarget=$y;break;}
+                    if($prev!==null&&$prev['densidad_seca_kg_m3']<$target&&$x>$target){
+                        $cbrTarget=$prev['cbr_seleccionado_pct']+($y-$prev['cbr_seleccionado_pct'])*($target-$prev['densidad_seca_kg_m3'])/($x-$prev['densidad_seca_kg_m3']);break;
+                    }$prev=$p;
+                }
+                if($cbrTarget===null){$repeat=true;$warnings[]='Densidad objetivo fuera del intervalo medido. Preparar probeta adicional.';}
+            }
+        }
+        $warnings[]='Piloto: grupo AASHTO declarado, origen revisado manualmente, interpolación lineal local de CBR-densidad; pendiente revisión técnica y método 2025.';
+        return ['resultados'=>['densidad_objetivo_kg_m3'=>$target,'cbr_objetivo'=>$repeat||$cbrTarget===null?null:round($cbrTarget,1,PHP_ROUND_HALF_UP)],
+            'unidades'=>['densidad_objetivo_kg_m3'=>'kg/m³','cbr_objetivo'=>'%'],'probetas_cbr'=>$points,'avisos'=>$warnings,'requiere_repeticion'=>$repeat];
+    }
+
+
     private static function fields(array $definition,array $values): array {
         $known=array_column($definition,'key');
         if(array_diff(array_keys($values),$known)) throw new InvalidArgumentException('Campos desconocidos');
@@ -490,6 +614,7 @@ final class TechnicalForm {
                 catch(InvalidArgumentException $e){throw new InvalidArgumentException('Lectura '.($i+1).': '.$e->getMessage());}
             }
         }
+        if($id===self::CBR){return ['version_payload'=>2,'definicion_id'=>$id,'version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,'referencia_consultada'=>$d['referencia_consultada'],'mediciones'=>$data,'alcance'=>'piloto_no_validado']+self::cbrResults($data);}
         if(in_array($id,[self::PN,self::PM,self::DMIN,self::DMAX],true)){
             return ['version_payload'=>2,'definicion_id'=>$id,'version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,
                 'referencia_consultada'=>$d['referencia_consultada'],'mediciones'=>$data,'alcance'=>'piloto_no_validado']+self::densityResults($id,$data);

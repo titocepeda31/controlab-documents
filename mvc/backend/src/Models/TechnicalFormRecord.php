@@ -55,8 +55,24 @@ final class TechnicalFormRecord {
         return $result+['muestra_id'=>$sample,'fuentes'=>$sources,'origen_densidad_terreno'=>$origin];
     }
 
+    public function cbrProctor(int $sample,int $id):array{
+        $q=$this->db->connection()->prepare("SELECT r.id,r.version,r.datos,e.ensayo_codigo FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id WHERE r.id=? AND e.muestra_id=? AND r.estado='borrador' AND e.ensayo_codigo IN ('S09','S10')");
+        $q->execute([$id,$sample]);$r=$q->fetch();if(!$r)throw new InvalidArgumentException('Proctor no encontrado para esta muestra');
+        $v=json_decode($this->db->reportCrypto()->decryptBytes($id,$r['datos'],'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
+        $def=$r['ensayo_codigo']==='S09'?TechnicalForm::PN:TechnicalForm::PM;
+        $method=$v['mediciones']['campos']['metodo']??null;
+        if(($v['definicion_id']??null)!==$def||($v['requiere_repeticion']??true)!==false||!in_array($method,['B','D'],true)||!is_numeric($v['resultados']['dmcs']??null)||!is_numeric($v['resultados']['ho']??null))throw new InvalidArgumentException('Proctor incompatible: requiere B/D, DMCS y HO calculadas y sin repetición');
+        return ['resultado_id'=>$id,'version'=>(int)$r['version'],'definicion_id'=>$def,'energia'=>$r['ensayo_codigo']==='S09'?'normal':'modificado','metodo'=>$method,'dmcs'=>$v['resultados']['dmcs'],'ho'=>$v['resultados']['ho']];
+    }
     public function save(int $sample,string $date,string $uuid,int $actor,string $definition,array $input): array {
         $payload=TechnicalForm::calculate($definition,$input);
+        if($definition===TechnicalForm::CBR){
+            $m=$payload['mediciones']['campos'];$id=$m['proctor_id'];
+            if($id===null)throw new InvalidArgumentException('Guardar CBR requiere Proctor guardado de la misma muestra');
+            $source=$this->cbrProctor($sample,(int)$id);
+            if($m['energia']!==$source['energia']||$m['metodo']!==$source['metodo']||abs($m['dmcs']-(float)$source['dmcs'])>1e-8||abs($m['ho']-(float)$source['ho'])>1e-8)throw new InvalidArgumentException('Antecedente no coincide con Proctor guardado; recarga referencia');
+            $payload['fuentes']=['proctor'=>$source];
+        }
         $pdo=$this->db->connection();
         // Evitar escrituras parciales en instalaciones con motor no transaccional o migración ausente.
         $count=(int)$pdo->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('lab_muestras','lab_ejecuciones','lab_resultados','lab_form_envios') AND ENGINE='InnoDB'")->fetchColumn();
