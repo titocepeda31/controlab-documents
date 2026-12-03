@@ -223,14 +223,15 @@ function fieldInput(){
 }
 function fieldShow(v){
  const output=$('fieldOutput');output.replaceChildren(el('h3','',v.guardado?'Controles guardados':'Resultados preliminares / recuperados'));
- const wrap=el('div','table-responsive');const table=el('table','table table-sm');const head=el('thead');const h=el('tr');for(const x of ['Control','Ubicación','Estructura','Capa','H (%)','D. húmeda (kg/m³)','D. seca (kg/m³)','Compactación (%)','DR (%)','Registro'])h.append(el('th','',x));head.append(h);table.append(head);const b=el('tbody');
- for(const r of v.controles){const p=r.contexto.punto,d=r.resultados,tr=el('tr');for(const x of [p.codigo,p.ubicacion,p.estructura,p.capa,d.humedad_pct,d.dch_kg_m3,d.dcs_kg_m3,d.compactacion_pct,d.densidad_relativa_pct,r.id])tr.append(el('td','',x==null?'—':typeof x==='number'?x.toLocaleString('es-CL',{maximumFractionDigits:3}):String(x)));b.append(tr);
+ const wrap=el('div','table-responsive');const table=el('table','table table-sm');const head=el('thead');const h=el('tr');for(const x of ['Control','Ubicación','Estructura','Capa','Material','Procedencia','H (%)','D. húmeda (kg/m³)','D. seca (kg/m³)','Compactación (%)','DR (%)','Registro'])h.append(el('th','',x));head.append(h);table.append(head);const b=el('tbody');
+ for(const r of v.controles){const p=r.contexto.punto,d=r.resultados,tr=el('tr');for(const x of [p.codigo,p.ubicacion,p.estructura,p.capa,r.contexto.material?.nombre,r.contexto.material?.procedencia,d.humedad_pct,d.dch_kg_m3,d.dcs_kg_m3,d.compactacion_pct,d.densidad_relativa_pct,r.id])tr.append(el('td','',x==null?'—':typeof x==='number'?x.toLocaleString('es-CL',{maximumFractionDigits:3}):String(x)));b.append(tr);
  for(const msg of r.avisos||[])output.append(el('p','small text-secondary',p.codigo+': '+msg));}table.append(b);wrap.append(table);output.prepend(wrap);
 }
-function fieldLock(on){fieldBusy=on;for(const e of $('fieldForm').querySelectorAll('input,select,button'))if(e.id!=='fieldNew')e.disabled=on||fieldFrozen&&e.id!=='fieldSave';$('fieldNew').disabled=on;$('fieldSave').disabled=on||fieldSaved;}
+function fieldLock(on){fieldBusy=on;for(const e of $('fieldForm').querySelectorAll('input,select,button'))if(e.id!=='fieldNew')e.disabled=on||fieldFrozen&&!['fieldSave','fieldList'].includes(e.id);$('fieldNew').disabled=on;$('fieldSave').disabled=on||fieldSaved;}
 async function fieldRun(write){
  if(fieldBusy||fieldSaved||(!write&&fieldFrozen))return;
- if(!fieldFrozen&&!$('fieldForm').reportValidity())return;
+ if(Number($('fieldCount').value)!==$('fieldRows').children.length){fstatus('Pulsa Crear / ajustar controles antes de calcular o guardar.');return;}
+ if(!fieldFrozen){const invalid=$('fieldForm').querySelector('input:invalid,select:invalid');if(invalid){const details=invalid.closest('details');if(details)details.open=true;}if(!$('fieldForm').reportValidity())return;}
  if(write&&!confirm('Guardar todos los controles como borradores ficticios de prueba. ¿Continuar?'))return;
  if(write){if(!fieldUuids.length)fieldUuids=[...$('fieldRows').children].map(()=>crypto.randomUUID());fieldFrozen=true;}
  fieldLock(true);try{const v=await api('/ensayos-tecnicos/terreno',{...fieldInput(),accion:write?'guardar':'calcular'});fieldShow(v);if(write)fieldSaved=true;fstatus(write?'Lote guardado.':'Cálculo preliminar completado.');}catch(e){fstatus(e.message+(write?' — reintenta los mismos datos o inicia un lote nuevo tras verificar la OT.':''));}finally{fieldLock(false);}

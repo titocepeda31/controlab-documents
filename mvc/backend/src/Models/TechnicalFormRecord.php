@@ -81,16 +81,16 @@ final class TechnicalFormRecord {
         if(($write||$needsRef)&&($c['ot_id']===null||$c['material_id']===null))throw new InvalidArgumentException('Selecciona OT y material existentes');
         if(!$write&&!$needsRef)return ['controles'=>$records,'guardado'=>false];
         if($write){
-            $count=(int)$pdo->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('lab_materiales','lab_puntos_control','lab_ejecuciones','lab_resultados','lab_form_envios','ot_ordenes','ot_obra_vinculos') AND ENGINE='InnoDB'")->fetchColumn();
-            if($count!==7)throw new RuntimeException('Esquema de terreno no preparado',409);
+            $count=(int)$pdo->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('lab_materiales','lab_material_detalle','lab_tipos_material','lab_puntos_control','lab_ejecuciones','lab_resultados','lab_form_envios','ot_ordenes','ot_obra_vinculos') AND ENGINE='InnoDB'")->fetchColumn();
+            if($count!==9)throw new RuntimeException('Esquema de terreno no preparado',409);
             $pdo->beginTransaction();
         }
         try{
-            $q=$pdo->prepare("SELECT m.id,m.nombre,m.obra_id FROM lab_materiales m JOIN ot_obra_vinculos v ON v.obra_id=m.obra_id JOIN ot_ordenes o ON o.id=v.ot_id WHERE m.id=? AND o.id=? AND o.estado<>'cancelada'".($write?' FOR UPDATE':''));
+            $q=$pdo->prepare("SELECT m.id,m.nombre,m.obra_id,d.identificacion,d.procedencia,d.proveedor,t.nombre AS tipo FROM lab_materiales m LEFT JOIN lab_material_detalle d ON d.material_id=m.id LEFT JOIN lab_tipos_material t ON t.id=d.tipo_id JOIN ot_obra_vinculos v ON v.obra_id=m.obra_id JOIN ot_ordenes o ON o.id=v.ot_id WHERE m.id=? AND o.id=? AND o.estado<>'cancelada'".($write?' FOR UPDATE':''));
             $q->execute([(int)$c['material_id'],(int)$c['ot_id']]);$mat=$q->fetch();if(!$mat)throw new InvalidArgumentException('Material y OT no corresponden a la misma obra activa');
             $sources=[];
             foreach($records as $i=>&$r){
-                $p=$r['contexto']['punto'];$r['contexto']['material']=['id'=>(int)$mat['id'],'nombre'=>$mat['nombre'],'obra_id'=>(int)$mat['obra_id']];
+                $p=$r['contexto']['punto'];$r['contexto']['material']=['id'=>(int)$mat['id'],'nombre'=>$mat['nombre'],'obra_id'=>(int)$mat['obra_id'],'identificacion'=>$mat['identificacion'],'tipo'=>$mat['tipo'],'procedencia'=>$mat['procedencia'],'proveedor'=>$mat['proveedor']];
                 $dry=$r['resultados']['dcs_kg_m3'];$material=(int)$mat['id'];
                 if($c['referencia']==='proctor'){
                     $id=(int)$p['proctor_id'];$src=$sources[$id]??=$this->fieldSource($material,$id,['S09'=>[TechnicalForm::PN,'dmcs'],'S10'=>[TechnicalForm::PM,'dmcs']]);
