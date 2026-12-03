@@ -28,14 +28,50 @@ function table(t){
 }
 function invalidate(){if(saved)return;$('output').replaceChildren();}
 function render(){active=defs.find(d=>d.id===$('definition').value);$('fields').replaceChildren();$('tables').replaceChildren();
- if(!active)return;if(active.referencia_consultada)$('fields').append(el('p','alert alert-warning',active.referencia_consultada+' — Solo muestras mixtas y corte de 10, 20, 25, 50 u 80 mm.'));for(const f of active.campos)$('fields').append(field(f));for(const t of active.tablas)$('tables').append(table(t));invalidate();}
+ if(!active)return;if(active.referencia_consultada)$('fields').append(el('p','alert alert-warning',active.referencia_consultada+(active.ensayo_codigo==='S01'?' — Solo muestras mixtas y corte de 10, 20, 25, 50 u 80 mm.':'')));for(const f of active.campos)$('fields').append(field(f));for(const t of active.tablas)$('tables').append(table(t));syncTables();invalidate();}
+function syncTables(){
+ if(!active)return;
+ for(const t of active.tablas){if(!t.enabled_when)continue;
+  const section=[...$('tables').querySelectorAll('[data-table]')].find(e=>e.dataset.table===t.key);
+  if(!section)continue;
+  const field=$('fields').querySelector('[data-field="'+t.enabled_when.key+'"]');
+  const hide=field.value!==t.enabled_when.value;
+  section.hidden=hide;
+  for(const i of section.querySelectorAll('input,select'))i.disabled=hide;
+ }
+}
 function read(root){return Object.fromEntries([...root.querySelectorAll('[data-field]')].map(i=>[i.dataset.field,i.value.trim()]));}
-function input(){return {definicion_id:active.id,entrada:{campos:read($('fields')),tablas:Object.fromEntries([...$('tables').querySelectorAll('[data-table]')].map(t=>[t.dataset.table,[...t.querySelectorAll('[data-row]')].map(read)]))}};}
+function input(){return {definicion_id:active.id,entrada:{campos:read($('fields')),tablas:Object.fromEntries([...$('tables').querySelectorAll('[data-table]')].map(t=>[t.dataset.table,t.hidden?[]:[...t.querySelectorAll('[data-row]')].map(read)]))}};}
 function show(v){$('output').replaceChildren(el('h2','h3','Resultados preliminares'));
- for(const [k,n] of Object.entries(v.resultados))$('output').append(el('p','mb-1',k.replace('_',' ')+' : '+Number(n).toLocaleString('es-CL',{maximumFractionDigits:6})+' %'));
+ for(const [k,n] of Object.entries(v.resultados))$('output').append(el('p','mb-1',k.replace('_',' ')+' : '+(n===null?'No determinado':typeof n==='number'?n.toLocaleString('es-CL',{maximumFractionDigits:6})+' %':String(n))));
  if(v.curva)renderCurve(v.curva);
+ if(v.determinaciones)renderAtterberg(v);
  for(const w of v.avisos||[])$('output').append(el('p','alert alert-warning',w));
  $('output').append(el('p','text-secondary small','No constituye un resultado normativo aprobado.'));}
+function renderAtterberg(v){
+ const points=v.determinaciones;if(!points.length)return;
+ const fmt=x=>Number(x).toLocaleString('es-CL',{maximumFractionDigits:3});
+ const isLL=points[0].golpes!==undefined;
+ const wrap=el('div','table-responsive');const t=el('table','table table-sm');const h=el('tr');
+ for(const label of ['Cápsula',...(isLL?['Golpes']:[]),'Agua (g)','Suelo seco (g)','Humedad (%)'])h.append(el('th','',label));const head=el('thead');head.append(h);t.append(head);
+ const b=el('tbody');for(const p of points){const row=el('tr');for(const value of [p.capsula,...(isLL?[p.golpes]:[]),p.agua_g,p.suelo_seco_g,p.humedad_redondeada_pct])row.append(el('td','',typeof value==='number'?fmt(value):value));b.append(row);}t.append(b);wrap.append(t);$('output').append(wrap);
+ if(v.estado_ip)$('output').append(el('p','text-secondary','Estado IP: '+v.estado_ip.replaceAll('_',' ')));
+ if(!isLL||!v.ajuste_fluidez)return;
+ const fit=v.ajuste_fluidez,ys=points.map(p=>p.humedad_redondeada_pct);
+ const line=n=>fit.intercepto+fit.pendiente*Math.log10(n);
+ const min=Math.min(...ys,line(10),line(45)),max=Math.max(...ys,line(10),line(45));
+ const margin=Math.max(1,(max-min)*.1),lo=min-margin,hi=max+margin;
+ const x=n=>55+550*Math.log(n/10)/Math.log(4.5),y=w=>270-240*(w-lo)/(hi-lo);
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 640 320');svg.setAttribute('width','100%');svg.setAttribute('role','img');svg.setAttribute('aria-label','Curva de fluidez del límite líquido');
+ const mk=(tag,attrs,txt)=>{const node=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))node.setAttribute(k,String(v));if(txt!==undefined)node.textContent=txt;svg.append(node);};
+ for(let i=0;i<=5;i++){const w=lo+(hi-lo)*i/5;mk('line',{x1:55,x2:605,y1:y(w),y2:y(w),stroke:'#aaa','stroke-opacity':'.4'});mk('text',{x:48,y:y(w)+4,'text-anchor':'end','font-size':10,fill:'currentColor'},fmt(w)+'%');}
+ for(const n of [10,15,20,25,30,35,40,45]){mk('line',{x1:x(n),x2:x(n),y1:30,y2:270,stroke:'#aaa','stroke-opacity':'.4'});mk('text',{x:x(n),y:288,'text-anchor':'middle','font-size':10,fill:'currentColor'},n);}
+ mk('line',{x1:x(10),y1:y(line(10)),x2:x(45),y2:y(line(45)),stroke:'#167e72','stroke-width':2});
+ mk('line',{x1:x(25),x2:x(25),y1:30,y2:270,stroke:'#777','stroke-dasharray':'5 4'});
+ for(const p of points)mk('circle',{cx:x(p.golpes),cy:y(p.humedad_redondeada_pct),r:4,fill:'#167e72'});
+ mk('text',{x:330,y:310,'text-anchor':'middle','font-size':12,fill:'currentColor'},'Golpes (escala logarítmica)');
+ $('output').append(svg);
+}
 function renderCurve(points){
  const wrap=el('div','table-responsive');const t=el('table','table table-sm');
  const head=el('thead');const hr=el('tr');for(const x of ['Tamiz (mm)','Masa (g)','Retenido (%)','Pasa (%)','Pasa redondeado (%)'])hr.append(el('th','',x));head.append(hr);t.append(head);
@@ -52,8 +88,8 @@ function renderCurve(points){
  $('output').append(svg);
 }
 function lock(on){busy=on;$('calculate').disabled=on||saved;$('save').disabled=on||saved;$('reset').disabled=on;}
-function frozen(on){for(const i of $('capture').querySelectorAll('input,select,button'))if(!['reset','save','calculate'].includes(i.id))i.disabled=on;}
-$('capture').addEventListener('input',invalidate);
+function frozen(on){for(const i of $('capture').querySelectorAll('input,select,button'))if(!['reset','save','calculate'].includes(i.id))i.disabled=on;if(!on)syncTables();}
+$('capture').addEventListener('input',()=>{if(!saved&&!uuid)syncTables();invalidate();});
 $('definition').onchange=render;
 $('capture').onsubmit=async e=>{e.preventDefault();if(busy||saved)return;lock(true);try{show(await api('/ensayos-tecnicos/calcular',input()));notice('Cálculo preliminar completado.');}catch(e){notice(e.message);}finally{lock(false);}};
 $('save').onclick=async()=>{if(busy||saved||!$('capture').reportValidity())return;

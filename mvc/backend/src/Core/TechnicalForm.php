@@ -8,7 +8,10 @@ use InvalidArgumentException;
 final class TechnicalForm {
     public const ID = 'S02-piloto-v1';
     public const GRAN = 'S01-mc2022-piloto-v1';
+    public const LL = 'S03-mc2024-piloto-v1';
+    public const LP = 'S04-mc2024-piloto-v1';
     public static function definition(string $id): array {
+        if ($id === self::LL || $id === self::LP) return self::atterbergDefinition($id);
         if ($id === self::GRAN) return self::granDefinition();
         if ($id !== self::ID) throw new InvalidArgumentException('Definición desconocida');
         $mass = static fn(string $key,string $label): array => [
@@ -32,7 +35,7 @@ final class TechnicalForm {
             ]]
         ];
     }
-    public static function catalog(): array { return [self::definition(self::ID),self::definition(self::GRAN)]; }
+    public static function catalog(): array { return [self::definition(self::ID),self::definition(self::GRAN),self::definition(self::LL),self::definition(self::LP)]; }
 
     private static function granDefinition(): array {
         $n=static fn($key,$label,$unit='g',$required=true)=>['key'=>$key,'label'=>$label,'type'=>'decimal','unit'=>$unit,'required'=>$required,'min'=>0,'max'=>1000000];
@@ -97,6 +100,128 @@ final class TechnicalForm {
         return ['resultados'=>$results,'curva'=>$curve,'avisos'=>$warnings,'requiere_repeticion'=>count($warnings)>0];
     }
 
+
+    private static function atterbergDefinition(string $id): array {
+        $ll=$id===self::LL;
+        $num=static fn($key,$label,$unit,$required=true,$min=0,$max=1000000)=>['key'=>$key,'label'=>$label,'type'=>'decimal','unit'=>$unit,'required'=>$required,'min'=>$min,'max'=>$max];
+        $txt=static fn($key,$label,$required=true)=>['key'=>$key,'label'=>$label,'type'=>'text','required'=>$required,'max_length'=>500];
+        $select=static fn($key,$label,$options,$required=true)=>['key'=>$key,'label'=>$label,'type'=>'select','options'=>$options,'required'=>$required];
+        $fields=[
+            $select('estado_determinacion','Estado de la determinación',['determinado','impracticable']),
+            $txt('ejecutor','Identificación del ejecutor'),$txt('balanza','Identificación de balanza'),
+            $txt('horno','Identificación de horno'),
+            $num('masa_bajo_05','Masa de preparación bajo 0,5 mm','g',false),
+            $num('masa_porcion','Masa de porción preparada','g',false),
+            $num('temperatura_preparacion','Temperatura de preparación (si se usó horno)','°C',false),
+            $num('curado_h','Tiempo de curado','h',false),
+            $txt('observaciones','Observaciones / motivo de imposibilidad',false)
+        ];
+        $rows=[$txt('capsula','Identificación de cápsula')];
+        if($ll){
+            array_push($fields,$txt('casagrande','Identificación del aparato Casagrande'),
+                $select('accionamiento','Accionamiento',['manual','mecanico']),
+                $select('acanalador','Acanalador',['Casagrande','ASTM']),
+                $select('ajuste','Ajuste de curva (si determinado)',['regresion','interpolacion_local'],false),
+                $txt('motivo_ajuste','Motivo de ajuste local (curva no lineal)',false));
+            $rows[]=$num('golpes','Número de golpes','',true,10,45);
+        } else {
+            array_push($fields,$txt('patron','Identificación patrón de 3 mm'),
+                $select('ll_estado','Límite líquido de la misma muestra (antecedente declarado)',['no_informado','determinado','impracticable']),
+                $num('ll_declarado','LL informado en antecedente','%',false),
+                $txt('ll_fuente','Referencia de registro / documento LL de la misma muestra',false));
+        }
+        array_push($rows,$num('masa_humeda','Cápsula + suelo húmedo','g'),$num('masa_seca','Cápsula + suelo seco','g'),$num('tara','Cápsula vacía','g'));
+        return ['id'=>$id,'ensayo_codigo'=>$ll?'S03':'S04','nombre'=>$ll?'Límite líquido — piloto':'Límite plástico e IP — piloto',
+            'version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,
+            'referencia_consultada'=>$ll?'MC-V8 8.102.3, junio 2022 (copia edición 2024; verificar vigente)':'MC-V8 8.102.4, junio 2023 (copia edición 2024; verificar vigente)',
+            'estado'=>'piloto_no_validado','sujeto'=>'muestra','campos'=>$fields,
+            'tablas'=>[['key'=>'lecturas','label'=>$ll?'Determinaciones de límite líquido':'Determinaciones de límite plástico',
+                'min_rows'=>$ll?5:3,'max_rows'=>$ll?20:3,'enabled_when'=>['key'=>'estado_determinacion','value'=>'determinado'],'campos'=>$rows]]];
+    }
+    private static function atterbergResults(string $id,array $data): array {
+        $f=$data['campos'];$ll=$id===self::LL;$rows=$data['tablas']['lecturas'];
+        $result=[];$points=[];$warnings=[];$repeat=false;$derived=[];
+        if($f['estado_determinacion']==='impracticable'){
+            if(trim((string)$f['observaciones'])==='')throw new InvalidArgumentException('Registra el motivo técnico de la imposibilidad');
+            $result[$ll?'ll':'lp']=null;
+            $derived['estado_limite']='impracticable';
+            if($ll&&($f['ajuste']!==null||$f['motivo_ajuste']!==null))throw new InvalidArgumentException('No corresponde ajustar curva sin determinación');
+        } else {
+            if($f['masa_bajo_05']===null||$f['masa_bajo_05']<500||$f['masa_porcion']===null||$f['masa_porcion']<($ll?160:40)||$f['masa_porcion']>$f['masa_bajo_05']||$f['curado_h']===null)
+                throw new InvalidArgumentException('Completa masas de preparación y porción, y tiempo de curado; mínimos históricos 500 g y '.($ll?160:40).' g');
+            if($f['temperatura_preparacion']!==null&&$f['temperatura_preparacion']>60)throw new InvalidArgumentException('Temperatura de preparación supera 60 °C');
+            $seen=[];$values=[];
+            foreach($rows as $i=>$r){
+                $cap=trim($r['capsula']);
+                if($cap===''||isset($seen[$cap]))throw new InvalidArgumentException('Identificación de cápsulas vacía o repetida');
+                $seen[$cap]=true;
+                $water=$r['masa_humeda']-$r['masa_seca'];$dry=$r['masa_seca']-$r['tara'];
+                if($water<0||$dry<=0)throw new InvalidArgumentException('Lectura '.($i+1).': masas inconsistentes');
+                $w=100*$water/$dry;
+                if(!is_finite($w))throw new InvalidArgumentException('Humedad no finita');
+                $wr=round($w,1,PHP_ROUND_HALF_UP);
+                $values[]=$wr;
+                $p=['capsula'=>$cap,'agua_g'=>$water,'suelo_seco_g'=>$dry,'humedad_pct'=>$w,'humedad_redondeada_pct'=>$wr];
+                if($ll){
+                    $n=$r['golpes'];
+                    if(floor($n)!==$n)throw new InvalidArgumentException('El número de golpes debe ser entero');
+                    $p['golpes']=$n;
+                }
+                $points[]=$p;
+            }
+            if($ll){
+                if($f['ajuste']===null)throw new InvalidArgumentException('Selecciona el ajuste de curva');
+                $ns=array_column($points,'golpes');
+                if(count(array_unique($ns,SORT_NUMERIC))<3||min($ns)>=25||max($ns)<=25)
+                    throw new InvalidArgumentException('Piloto: requiere al menos tres cantidades distintas y puntos a ambos lados de 25 golpes');
+                $xs=array_map('log10',$ns);$n=count($xs);$mx=array_sum($xs)/$n;$my=array_sum($values)/$n;
+                $xx=0.0;$xy=0.0;foreach($xs as $i=>$x){$xx+=($x-$mx)**2;$xy+=($x-$mx)*($values[$i]-$my);}
+                $b=$xy/$xx;$a=$my-$b*$mx;
+                if($f['ajuste']==='interpolacion_local'){
+                    if(trim((string)$f['motivo_ajuste'])==='')throw new InvalidArgumentException('Justifica la interpolación local');
+                    // Caso no lineal: puntos más próximos que encierran 25. Si hay un punto en 25, usar su media.
+                    $lower=[];$upper=[];$exact=[];
+                    foreach($points as $p){$g=$p['golpes'];$w=$p['humedad_redondeada_pct'];if($g===25.0)$exact[]=$w;elseif($g<25)$lower[(int)$g][]=$w;else $upper[(int)$g][]=$w;}
+                    $lo=max(array_keys($lower));$hi=min(array_keys($upper));
+                    $lw=array_sum($lower[$lo])/count($lower[$lo]);$hw=array_sum($upper[$hi])/count($upper[$hi]);
+                    $b=($hw-$lw)/(log10($hi)-log10($lo));$a=$lw-$b*log10($lo);
+                    if($exact){$at=array_sum($exact)/count($exact);$a=$at-$b*log10(25);}
+                    $derived['ajuste_local_golpes']=[$lo,$hi];$derived['punto_exacto_25']=count($exact)>0;
+                }
+                $raw=$a+$b*log10(25);
+                if($b>=0||!is_finite($raw)||$raw<0){$repeat=true;$warnings[]='Curva sin pendiente decreciente válida. Revisar o repetir la determinación.';}
+                $result['ll']=$repeat?null:round($raw,1,PHP_ROUND_HALF_UP);
+                $derived['ajuste_fluidez']=['intercepto'=>$a,'pendiente'=>$b,'metodo'=>$f['ajuste'],'ll_sin_redondear'=>$raw];
+            }else{
+                $spread=max($values)-min($values);
+                $repeat=$spread>2+1e-9;
+                if($repeat)$warnings[]='Diferencia entre determinaciones mayor a 2 puntos porcentuales. Repetir todo el ensayo.';
+                $result['lp']=$repeat?null:round(array_sum($values)/count($values),1,PHP_ROUND_HALF_UP);
+                $result['diferencia_lp']=$spread;
+            }
+            $derived['estado_limite']=$repeat?'repetir':'determinado';
+        }
+        if(!$ll){
+            $st=$f['ll_estado'];$val=$f['ll_declarado'];$source=trim((string)$f['ll_fuente']);
+            if($st==='no_informado'){
+                if($val!==null||$source!=='')throw new InvalidArgumentException('LL sin informar no debe tener valor ni fuente');
+            }elseif($source===''||($st==='determinado'&&$val===null)||($st==='impracticable'&&$val!==null))
+                throw new InvalidArgumentException('Completa antecedente de LL o justifica su imposibilidad mediante una referencia');
+            $result['ip']=null;
+            $derived['estado_ip']='pendiente_ll';
+            if($repeat)$derived['estado_ip']='repetir_lp';
+            elseif($derived['estado_limite']==='impracticable'||$st==='impracticable'){
+                $result['ip']='NP';$derived['estado_ip']='no_plastico';
+            }elseif($st==='determinado'){
+                $d=round(round($val,1,PHP_ROUND_HALF_UP)-$result['lp'],1,PHP_ROUND_HALF_UP);
+                $result['ip']=$d<0?'NP':$d;
+                $derived['estado_ip']=$d<0?'no_plastico':'calculado';
+            }
+            if($st!=='no_informado')$warnings[]='LL declarado por el operador: verificar correspondencia de muestra y versión del antecedente; vínculo automático pendiente.';
+        }
+        return ['resultados'=>$result,'determinaciones'=>$points,'avisos'=>$warnings,'requiere_repeticion'=>$repeat]+$derived;
+    }
+
     private static function fields(array $definition,array $values): array {
         $known=array_column($definition,'key');
         if(array_diff(array_keys($values),$known)) throw new InvalidArgumentException('Campos desconocidos');
@@ -133,6 +258,10 @@ final class TechnicalForm {
         $data=['campos'=>self::fields($d['campos'],$fields),'tablas'=>[]];
         foreach($d['tablas'] as $t) {
             $rows=$tables[$t['key']]??null;
+            if(isset($t['enabled_when'])&&$data['campos'][$t['enabled_when']['key']]!==$t['enabled_when']['value']){
+                if($rows!==[])throw new InvalidArgumentException('No registrar mediciones para determinación impracticable');
+                $data['tablas'][$t['key']]=[];continue;
+            }
             if(!is_array($rows)||!array_is_list($rows)||count($rows)<$t['min_rows']||count($rows)>$t['max_rows'])
                 throw new InvalidArgumentException('Cantidad de lecturas inválida');
             foreach($rows as $i=>$row) {
@@ -144,6 +273,10 @@ final class TechnicalForm {
                 }
                 catch(InvalidArgumentException $e){throw new InvalidArgumentException('Lectura '.($i+1).': '.$e->getMessage());}
             }
+        }
+        if($id===self::LL||$id===self::LP){
+            return ['version_payload'=>2,'definicion_id'=>$id,'version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,
+                'referencia_consultada'=>$d['referencia_consultada'],'mediciones'=>$data,'alcance'=>'piloto_no_validado']+self::atterbergResults($id,$data);
         }
         if($id===self::GRAN){
             $derived=self::granResults($data);
