@@ -728,7 +728,7 @@ final class TechnicalFormRecord {
         if(!$series&&!in_array($code,['S03','S04'],true))throw new RuntimeException('Serie técnica no disponible',409);
         if(in_array($code,['S03','S04'],true)){$res['estado_limite']=$v['estado_limite']??'no_informado';if($code==='S04'){$res['estado_ip']=$v['estado_ip']??'pendiente';}}
         $review=$r['historial'][0];
-        return ['resultado_id'=>$id,'version'=>(int)$r['registro']['version'],'hash'=>$r['hash'],'metodo'=>$code,'fecha'=>$row['fecha'],'muestra_id'=>(int)$row['muestra_id'],'muestra'=>$row['muestra'],'fecha_muestra'=>$row['fecha_muestra'],'material'=>array_intersect_key($row,array_flip(['material_id','material','identificacion','procedencia','proveedor','tipo'])),'ot_origen'=>$row['ot_origen']===null?null:(int)$row['ot_origen'],'es_antecedente'=>$row['ot_origen']===null||(int)$row['ot_origen']!==$ot,'resultados'=>$res,'serie'=>$series,'fuentes'=>$v['fuentes']??[],'referencia_consultada'=>$v['referencia_consultada']??null,'revision'=>['evento_id'=>(int)$review['id'],'actor_id'=>(int)$review['actor_id'],'fecha'=>$review['creado_el']],'avisos'=>$v['avisos']??[]];
+        return ['resultado_id'=>$id,'version'=>(int)$r['registro']['version'],'hash'=>$r['hash'],'metodo'=>$code,'fecha'=>$row['fecha'],'muestra_id'=>(int)$row['muestra_id'],'muestra'=>$row['muestra'],'fecha_muestra'=>$row['fecha_muestra'],'material'=>array_intersect_key($row,array_flip(['material_id','material','identificacion','procedencia','proveedor','tipo'])),'ot_origen'=>$row['ot_origen']===null?null:(int)$row['ot_origen'],'es_antecedente'=>$row['ot_origen']===null||(int)$row['ot_origen']!==$ot,'resultados'=>$res,'serie'=>$series,'pico_estimado'=>$v['pico_estimado']??null,'fuentes'=>$v['fuentes']??[],'referencia_consultada'=>$v['referencia_consultada']??null,'revision'=>['evento_id'=>(int)$review['id'],'actor_id'=>(int)$review['actor_id'],'fecha'=>$review['creado_el']],'avisos'=>$v['avisos']??[]];
     }
     public function labReportCandidates(int $ot,int $after=0):array{
         $this->reviewReady();$header=$this->reportOrder($ot);$p=$this->db->connection();
@@ -848,6 +848,68 @@ final class TechnicalFormRecord {
         return $def+['id'=>$type,'mapeo'=>'provisional_no_validado'];
     }
 
+
+    // Chart data are projections of reviewed stored results, never a second calculation of the test.
+    private static function reportChartPoints(array $rows,string $x,string $y):array{
+        $out=[];foreach($rows as $row){
+            $a=$row[$x]??null;$b=$row[$y]??null;
+            if((!is_int($a)&&!is_float($a))||(!is_int($b)&&!is_float($b))||!is_finite((float)$a)||!is_finite((float)$b))throw new RuntimeException('Serie gráfica incompleta; revisar registro técnico',409);
+            $out[]=['x'=>$a,'y'=>$b];
+        }
+        if(!$out)throw new RuntimeException('Serie gráfica vacía',409);
+        return $out;
+    }
+    private static function reportGraphPages(array $r):array{
+        $series=$r['serie'];$charts=[];$code=$r['metodo'];
+        $mk=static fn($title,$xl,$yl,$series,$markers=[],$log=false,$bounds=null,$note='')=>['titulo'=>$title,'eje_x'=>$xl,'eje_y'=>$yl,'series'=>$series,'marcadores'=>$markers,'log_x'=>$log,'limites_y'=>$bounds,'nota'=>$note];
+        $line=static fn($label,$points)=>['nombre'=>$label,'puntos'=>$points];
+        if($code==='S01'){
+            $pts=self::reportChartPoints($series,'tamiz_mm','pasa_pct');
+            foreach($pts as $p)if($p['x']<=0||$p['y']<0||$p['y']>100)throw new RuntimeException('Curva granulométrica fuera de escala',409);
+            usort($pts,static fn($a,$b)=>$a['x']<=>$b['x']);
+            $charts[]=$mk('Curva granulométrica','Abertura de tamiz (mm, escala logarítmica)','Porcentaje que pasa (%)',[$line('Valores calculados sin redondear',$pts)],[],true,[0,100],'Unión de puntos del registro; no incluye bandas de especificación ni extrapolación.');
+        }elseif(in_array($code,['S09','S10'],true)){
+            $pts=self::reportChartPoints($series,'humedad_pct','densidad_seca_kg_m3');
+            $peak=self::reportChartPoints([$r['pico_estimado']??[]],'humedad_pct','densidad_seca_kg_m3')[0];
+            $charts[]=$mk('Curva Proctor','Humedad (%)','Densidad seca (kg/m³)',[$line('Determinaciones medidas',$pts)],[$peak+['nombre'=>'Máximo estimado del registro']],false,null,'Puntos unidos mediante segmentos; el máximo estimado proviene del ajuste piloto almacenado. No se ajusta otra parábola en el informe.');
+        }elseif($code==='S13'){
+            $curves=[];
+            foreach($series as $p){
+                $pts=self::reportChartPoints($p['curva'],'penetracion_mm','tension_mpa');
+                $origin=$p['origen_mm'];
+                if((!is_int($origin)&&!is_float($origin))||!is_finite((float)$origin))throw new RuntimeException('Origen CBR inválido',409);
+                foreach($pts as &$q)$q['x']-=$origin;unset($q);
+                usort($pts,static fn($a,$b)=>$a['x']<=>$b['x']);
+                $curves[]=$line('Probeta '.$p['probeta'],$pts);
+            }
+            // Up to four curves per page: avoid legends becoming unreadable for larger series.
+            foreach(array_chunk($curves,4) as $i=>$group)$charts[]=$mk('CBR — tensión y penetración (grupo '.($i+1).')','Penetración corregida (mm)','Tensión (MPa)',$group,[],false,null,'Origen corregido con el desplazamiento registrado por probeta. Sin extrapolación ni nuevo ajuste.');
+            $pts=self::reportChartPoints($series,'densidad_seca_kg_m3','cbr_seleccionado_pct');
+            usort($pts,static fn($a,$b)=>$a['x']<=>$b['x']);
+            $target=self::reportChartPoints([$r['resultados']],'densidad_objetivo_kg_m3','cbr_objetivo')[0];
+            $charts[]=$mk('CBR — densidad seca y CBR','Densidad seca antes de inmersión (kg/m³)','CBR (%)',[$line('Probetas registradas',$pts)],[$target+['nombre'=>'CBR objetivo almacenado']],false,null,'Marcador objetivo: interpolación registrada por el motor técnico, sin recalcular ni extrapolar.');
+        }
+        $out=[];foreach($charts as $chart)$out[]=['seccion'=>'grafico','metodo'=>$code,'origen_grafico'=>['id'=>$r['resultado_id'],'version'=>$r['version'],'hash'=>$r['hash'],'revision'=>$r['revision'],'identificacion'=>$r['muestra'],'fecha'=>$r['fecha'],'ot_origen'=>$r['ot_origen'],'es_antecedente'=>$r['es_antecedente'],'justificacion'=>$r['justificacion_antecedente']],'grafico'=>$chart];
+        return $out;
+    }
+    private static function reportProfilePages(array $r,string $type):array{
+        if($r['metodo']!=='S16'||$type==='I17')return [];
+        $layers=$r['tablas']['estratos']??[];$samples=$r['tablas']['muestras']??[];$water=$r['tablas']['napa']??[];$out=[];
+        if(!$layers)throw new RuntimeException('Perfil estratigráfico sin estratos',409);
+        foreach(array_chunk($layers,6) as $i=>$chunk){
+            $first=$chunk[0]['desde_m'];$last=$chunk[count($chunk)-1]['hasta_m'];$prev=$first;
+            foreach($chunk as $layer){
+                if(abs($layer['desde_m']-$prev)>1e-8||$layer['hasta_m']<=$layer['desde_m'])throw new RuntimeException('Perfil inconsistente',409);
+                $prev=$layer['hasta_m'];
+            }
+            $observed=array_values(array_filter($water,static fn($w)=>$w['estado']==='observada'&&$w['profundidad_m']!==null&&$w['profundidad_m']>=$first&&$w['profundidad_m']<=$last));
+            $inSamples=array_values(array_filter($samples,static fn($s)=>$s['desde_m']>=$first&&$s['hasta_m']<=$last));
+            $out[]=['seccion'=>'perfil','metodo'=>'S16','origen_grafico'=>['id'=>$r['id'],'version'=>$r['version'],'hash'=>$r['hash'],'revision'=>$r['revision'],'identificacion'=>$r['codigo'],'fecha'=>$r['fecha'],'ot_origen'=>null,'es_antecedente'=>false,'justificacion'=>null],
+                'perfil'=>['tramo'=>$i+1,'desde_m'=>$first,'hasta_m'=>$last,'profundidad_total_m'=>$r['campos']['profundidad_m'],'estratos'=>$chunk,'muestras'=>$inSamples,'napa_observada'=>$observed]];
+        }
+        return $out;
+    }
+
     public function composedReport(int $ot,array $lab,array $field,string $note='',array $extra=[],array $explorations=[],string $type='libre'):array{
         $this->reviewReady();$this->revocationReady();
         if(!array_is_list($lab)||!array_is_list($field)||count($lab)>20||count($field)>60)throw new InvalidArgumentException('Máximo 20 ensayos de laboratorio y 60 controles');
@@ -862,7 +924,7 @@ final class TechnicalFormRecord {
                 if($r['es_antecedente']&&$note==='')throw new InvalidArgumentException('Justifica los antecedentes de otra OT o sin vínculo a OT');
                 $r['justificacion_antecedente']=$r['es_antecedente']?$note:null;
                 // Una página lógica por versión de ensayo; no fusiona muestras ni infiere un estudio común.
-                $labRecords[]=$r;$pages[]=['seccion'=>'laboratorio','metodo'=>$r['metodo'],'ensayo'=>$r];
+                $labRecords[]=$r;$pages[]=['seccion'=>'laboratorio','metodo'=>$r['metodo'],'ensayo'=>$r];array_push($pages,...self::reportGraphPages($r));
             }
             foreach($field as $id){$r=$this->reportDensity($id,$ot,$header,true);
                 if(isset($points[$r['punto_id']]))throw new InvalidArgumentException('Punto repetido');
@@ -870,7 +932,7 @@ final class TechnicalFormRecord {
             }
             foreach($groups as $rows)foreach(array_chunk($rows,6) as $chunk)$pages[]=['seccion'=>'densidades','metodo'=>$chunk[0]['metodo'],'tipo_referencia'=>$chunk[0]['referencia']['metodo'],'controles'=>$chunk];
             foreach($extra as $id){$r=$this->reportExtra($id,$ot,$header,true);$extraRecords[]=$r;array_push($pages,...self::reportExtraPages($r,$type));}
-            foreach($explorations as $id){$r=$this->reportExploration($id,$ot,$header,true);$exRecords[]=$r;array_push($pages,...self::reportExtraPages($r,$type));}
+            foreach($explorations as $id){$r=$this->reportExploration($id,$ot,$header,true);$exRecords[]=$r;array_push($pages,...self::reportExtraPages($r,$type),...self::reportProfilePages($r,$type));}
             $catalog=self::validateReportType($type,$labRecords,$fieldRecords,$extraRecords,$exRecords);
             $report=self::reportPages($pages,$header,count($lab)+count($field)+count($extra)+count($explorations));$report['tipo_informe']=$catalog;$p->commit();return $report;
         }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
