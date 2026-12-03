@@ -5,6 +5,7 @@ on:
       - main
       - feature/cifrado-informes
       - fix/offline-pwa-sync-diagnostics
+      - feature/condiciones-cotizacion
   pull_request:
     branches:
       - main
@@ -43,6 +44,8 @@ jobs:
           node --check /tmp/controlab-planificador.js
           node mvc/frontend/tests/catalogos.test.cjs
           node --check /tmp/controlab-catalogos.js
+          node -e "const fs=require('fs');const t=fs.readFileSync('mvc/frontend/cotizaciones.html','utf8');const m=t.match(/<script>([\\s\\S]*?)<\\/script>/);if(!m)process.exit(1);fs.writeFileSync('/tmp/controlab-cotizaciones.js',m[1]);"
+          node --check /tmp/controlab-cotizaciones.js
       - name: Comprobar barreras de despliegue
         run: |
           set -euo pipefail

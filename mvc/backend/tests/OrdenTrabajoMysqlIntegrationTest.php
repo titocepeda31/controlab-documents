@@ -34,6 +34,7 @@ foreach(['crear_catalogo_servicios_ot.sql','vincular_servicios_ensayos.sql','cre
     $pdo->exec(file_get_contents(__DIR__.'/../../database/'.$migration));
 }
 $pdo->exec(file_get_contents(__DIR__.'/../sql/2026_11_23_vehiculos_ot.sql'));
+$pdo->exec(file_get_contents(__DIR__.'/../../database/crear_condiciones_cotizacion.sql'));
 $workId=(int)$pdo->query("SELECT id FROM obras WHERE nombre='Obra Norte'")->fetchColumn();
 if(!$workId)throw new RuntimeException('Falta obra de prueba del catálogo');
 $pdo->exec("INSERT INTO catalogo_servicios(nombre,unidad) VALUES('Densidad de prueba','punto')");
@@ -138,4 +139,25 @@ $model->update($linkedId,[...$linked,'version'=>$saved['version'],'estado'=>'can
 $linked3=$model->create([...$linked,'inicio'=>'2026-11-25T09:00','fin'=>'2026-11-25T11:00'],$admin);
 assertOt($linked3>0,'La cancelación libera turno de personal sin cuenta');
 
-echo "OK: MariaDB OT, equipos, destinos, agenda, permisos, choques horarios, versiones y cancelación\n";
+
+$loc=$catalog->saveLocality(['localidad'=>'Localidad CI','comuna'=>'Maule','km_sugeridos'=>'42.50']);
+assertOt(count($catalog->localities('Localidad CI'))===1,'buscar localidad');
+$pdo->exec("INSERT INTO cotizaciones(numero,obra_id,moneda,estado) VALUES('CI-COMERCIAL',".$workId.",'CLP','borrador')");
+$commercial=(int)$pdo->lastInsertId();
+$today=new DateTimeImmutable('now',new DateTimeZone('America/Santiago'));
+$offer=$today->modify('+30 days')->format('Y-m-d');$start=$today->modify('+4 months')->format('Y-m-d');$end=$today->modify('+1 year')->format('Y-m-d');
+$terms=['oferta_hasta'=>$offer,'ejecucion_desde'=>$start,'ejecucion_hasta'=>$end,'politica'=>'fija','movilizacion'=>true,'localidad_id'=>$loc,'km_cobrables'=>'45.25','tarifa_km'=>'500','movilidad_nota'=>'Importe por visita según aceptación CI'];
+$pdo->beginTransaction();$catalog->saveCommercialTerms($commercial,$terms,'CLP');$pdo->commit();
+$catalog->saveLocality(['localidad'=>'Localidad CI','comuna'=>'Maule','km_sugeridos'=>'99']);
+$t=$catalog->commercialTerms($commercial);
+assertOt((float)$t['km_cobrables']===45.25&&(float)$t['importe_movilizacion']===22625.0,'snapshot km y tarifa no cambia');
+$catalog->estadoCotizacion($commercial,'enviada');
+expectOtFailure(fn()=>$catalog->estadoCotizacion($commercial,'aprobada',$admin,''),0,'evidencia requerida');
+$catalog->estadoCotizacion($commercial,'aprobada',$admin,'Correo aceptación CI');
+$catalog->validateCommercialExecution($commercial,$start.' 09:00:00',$start.' 10:00:00','planificada');
+expectOtFailure(fn()=>$catalog->validateCommercialExecution($commercial,$today->format('Y-m-d').' 09:00:00',$today->format('Y-m-d').' 10:00:00','planificada'),409,'fuera período');
+$pdo->exec("INSERT INTO cotizaciones(numero,obra_id,moneda,estado) VALUES('CI-RECONFIRMAR',".$workId.",'CLP','borrador')");
+$pending=(int)$pdo->lastInsertId();$pdo->beginTransaction();$catalog->saveCommercialTerms($pending,[...$terms,'politica'=>'reconfirmar'],'CLP');$pdo->commit();
+$catalog->estadoCotizacion($pending,'enviada');$catalog->estadoCotizacion($pending,'aprobada',$admin,'Aceptación condicionada CI');
+expectOtFailure(fn()=>$catalog->validateCommercialExecution($pending,$start.' 09:00:00',$start.' 10:00:00','planificada'),409,'reconfirmación obligatoria');
+echo "OK: MariaDB OT y condiciones comerciales, movilidad, vigencia y aceptación\n";

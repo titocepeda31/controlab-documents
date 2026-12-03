@@ -87,6 +87,15 @@ final class CatalogoOperativoController {
     }
 
 
+    public function localidadesCobro(Request $request,Response $response): Response {
+        Security::requireRole('administrador','administrativo');$search=$request->getQueryParams()['q']??'';
+        if(!is_string($search))throw new InvalidArgumentException('Búsqueda inválida');
+        return Http::json($response,['localidades'=>$this->catalogo->localities($search)]);
+    }
+    public function guardarLocalidadCobro(Request $request,Response $response): Response {
+        Security::requireRole('administrador','administrativo');Security::csrf($request);
+        return Http::json($response,['id'=>$this->catalogo->saveLocality(Http::jsonBody($request))],201);
+    }
     public function cotizaciones(Request $request,Response $response): Response {
         Security::requireRole('administrador','administrativo');return Http::json($response,$this->catalogo->cotizaciones($request->getQueryParams()));
     }
@@ -97,7 +106,7 @@ final class CatalogoOperativoController {
         Security::requireRole('administrador','administrativo');Security::csrf($request);return Http::json($response,['id'=>$this->catalogo->crearCotizacion(Http::jsonBody($request))],201);
     }
     public function estadoCotizacion(Request $request,Response $response,array $args): Response {
-        Security::requireRole('administrador','administrativo');Security::csrf($request);$data=Http::jsonBody($request);$this->catalogo->estadoCotizacion((int)$args['id'],(string)($data['estado']??''));return Http::json($response,['ok'=>true]);
+        Security::requireRole('administrador','administrativo');Security::csrf($request);$data=Http::jsonBody($request);$this->catalogo->estadoCotizacion((int)$args['id'],(string)($data['estado']??''),(int)Security::auth()['id'],(string)($data['evidencia']??''));return Http::json($response,['ok'=>true]);
     }
     public function historialServicio(Request $request,Response $response,array $args): Response {
         Security::requireRole('administrador','administrativo');return Http::json($response,$this->catalogo->historialServicio((int)$args['id'],$request->getQueryParams()));

@@ -374,6 +374,7 @@ final class OrdenTrabajo {
         $id=$data['cotizacion_id'];if($id===null)return;
         $q=$pdo->prepare('SELECT obra_id,estado FROM cotizaciones WHERE id=? FOR UPDATE');$q->execute([$id]);$quote=$q->fetch(PDO::FETCH_ASSOC);
         if(!$quote||$quote['estado']!=='aprobada'||(int)$quote['obra_id']!==$data['obra_id'])throw new InvalidArgumentException('Selecciona una cotización aprobada de la misma obra');
+        (new CatalogoOperativo($this->db))->validateCommercialExecution($id,$data['inicio'],$data['fin'],$data['estado']);
         if(!$data['servicios'])throw new InvalidArgumentException('Indica servicios cotizados');
         $q=$pdo->prepare("SELECT s.cantidad,COALESCE((SELECT SUM(t.cantidad) FROM ot_servicios t JOIN ot_ordenes x ON x.id=t.ot_id WHERE x.cotizacion_id=s.cotizacion_id AND t.servicio_id=s.servicio_id AND x.id<>? AND x.estado<>'cancelada'),0) AS asignada FROM cotizacion_servicios s WHERE s.cotizacion_id=? AND s.servicio_id=?");
         foreach($data['servicios'] as $line){$q->execute([$otId,$id,$line['servicio_id']]);$row=$q->fetch(PDO::FETCH_ASSOC);if(!$row||($data['estado']!=='cancelada'&&$row['cantidad']!==null&&$line['cantidad']+(int)$row['asignada']>(int)$row['cantidad']))throw new InvalidArgumentException('Servicio no cotizado o cantidad superior al saldo');}

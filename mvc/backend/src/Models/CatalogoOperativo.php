@@ -226,6 +226,64 @@ final class CatalogoOperativo {
         }catch(\Throwable $e){if($pdo->inTransaction())$pdo->rollBack();if($e instanceof PDOException&&$e->getCode()==='23000')throw new RuntimeException('Ya existe un servicio con ese nombre',409);throw $e;}
     }
 
+
+    public function commercialReady():void{
+        $n=(int)$this->db->connection()->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('catalogo_localidades_cobro','cotizacion_condiciones_pactadas')")->fetchColumn();
+        if($n!==2)throw new RuntimeException('Aplicar crear_condiciones_cotizacion.sql en copia de pruebas',409);
+    }
+    private static function commercialDate(mixed $v,bool $required=false):?string{
+        if($v===null||$v===''){if($required)throw new InvalidArgumentException('Indica vigencia de la oferta');return null;}
+        if(!is_string($v)||!preg_match('/^\d{4}-\d{2}-\d{2}$/D',$v))throw new InvalidArgumentException('Fecha comercial inválida');
+        $d=\DateTimeImmutable::createFromFormat('!Y-m-d',$v);
+        if(!$d||$d->format('Y-m-d')!==$v)throw new InvalidArgumentException('Fecha comercial inválida');return $v;
+    }
+    private static function commercialDecimal(mixed $v,int $digits,int $scale,string $label):string{
+        if(!is_string($v)&&!is_int($v)&&!is_float($v))throw new InvalidArgumentException($label.' inválido');
+        $s=(string)$v;
+        if(!preg_match('/^\d{1,'.$digits.'}(?:\.\d{1,'.$scale.'})?$/D',$s))throw new InvalidArgumentException($label.' inválido');
+        return $s;
+    }
+    private static function commercialToday():string{return (new \DateTimeImmutable('now',new \DateTimeZone('America/Santiago')))->format('Y-m-d');}
+    public function localities(string $search=''):array{
+        $this->commercialReady();$search=trim($search);if(mb_strlen($search)>140)throw new InvalidArgumentException('Búsqueda demasiado extensa');
+        $q=$this->db->connection()->prepare('SELECT id,localidad,comuna,km_sugeridos FROM catalogo_localidades_cobro WHERE activo=1 AND (localidad LIKE ? OR comuna LIKE ?) ORDER BY localidad,comuna LIMIT 50');
+        $q->execute(['%'.$search.'%','%'.$search.'%']);return $q->fetchAll(PDO::FETCH_ASSOC);
+    }
+    public function saveLocality(array $a):int{
+        $this->commercialReady();$name=self::text($a,'localidad',140);$comuna=self::text($a,'comuna',120);$km=self::commercialDecimal($a['km_sugeridos']??null,8,2,'Kilómetros sugeridos');
+        $p=$this->db->connection();$q=$p->prepare('INSERT INTO catalogo_localidades_cobro(localidad,comuna,km_sugeridos) VALUES(?,?,?) ON DUPLICATE KEY UPDATE km_sugeridos=VALUES(km_sugeridos),activo=1,id=LAST_INSERT_ID(id)');
+        $q->execute([$name,$comuna,$km]);return (int)$p->lastInsertId();
+    }
+    public function commercialTerms(int $id):?array{
+        $this->commercialReady();$q=$this->db->connection()->prepare("SELECT c.*,CASE WHEN c.km_cobrables IS NULL THEN NULL WHEN c.moneda='CLP' THEN ROUND(c.km_cobrables*c.tarifa_km,0) ELSE ROUND(c.km_cobrables*c.tarifa_km,4) END AS importe_movilizacion FROM cotizacion_condiciones_pactadas c WHERE c.cotizacion_id=?");
+        $q->execute([$id]);$r=$q->fetch(PDO::FETCH_ASSOC);return $r?:null;
+    }
+    public function saveCommercialTerms(int $id,array $a,string $currency):void{
+        // Only called during original quote creation, same transaction; no overwrite of accepted terms.
+        $this->commercialReady();$p=$this->db->connection();
+        if(!$p->inTransaction())throw new RuntimeException('Condiciones requieren transacción de cotización');
+        $offer=self::commercialDate($a['oferta_hasta']??null,true);$start=self::commercialDate($a['ejecucion_desde']??null);$end=self::commercialDate($a['ejecucion_hasta']??null);
+        if($offer<self::commercialToday()||($start!==null&&$end!==null&&$end<$start)||($end!==null&&$end<self::commercialToday()))throw new InvalidArgumentException('Vigencia comercial inválida');
+        $policy=$a['politica']??null;if(!in_array($policy,['fija','reconfirmar'],true))throw new InvalidArgumentException('Selecciona política comercial');
+        $lid=$name=$commune=$km=$rate=$note=null;
+        if(($a['movilizacion']??false)===true){
+            $lid=self::positiveId($a['localidad_id']??null);$q=$p->prepare('SELECT localidad,comuna FROM catalogo_localidades_cobro WHERE id=? AND activo=1 FOR UPDATE');$q->execute([$lid]);$l=$q->fetch(PDO::FETCH_ASSOC);if(!$l)throw new InvalidArgumentException('Selecciona localidad activa');
+            $name=$l['localidad'];$commune=$l['comuna'];$km=self::commercialDecimal($a['km_cobrables']??null,8,2,'Kilómetros cobrables');
+            $rate=self::commercialDecimal($a['tarifa_km']??null,8,$currency==='CLP'?1:4,'Tarifa por km');
+            if($currency==='CLP'&&floor((float)$rate)!==(float)$rate)throw new InvalidArgumentException('Tarifa CLP debe ser entera');
+            $note=self::text($a,'movilidad_nota',500);
+        }
+        $q=$p->prepare('INSERT INTO cotizacion_condiciones_pactadas(cotizacion_id,oferta_hasta,ejecucion_desde,ejecucion_hasta,politica,localidad_id,localidad,comuna,km_cobrables,tarifa_km,moneda,movilidad_nota) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)');
+        $q->execute([$id,$offer,$start,$end,$policy,$lid,$name,$commune,$km,$rate,$currency,$note]);
+    }
+    public function validateCommercialExecution(int $id,string $inicio,string $fin,string $state):void{
+        if($state==='cancelada')return;
+        $terms=$this->commercialTerms($id);
+        if($terms===null)return; // Historical quotes are not silently assigned invented conditions.
+        if($terms['aceptado_el']===null||$terms['politica']==='reconfirmar')throw new RuntimeException('Condiciones pendientes de confirmación; emitir y aceptar nueva cotización fija antes de crear o reprogramar OT',409);
+        if(($terms['ejecucion_desde']!==null&&substr($inicio,0,10)<$terms['ejecucion_desde'])||($terms['ejecucion_hasta']!==null&&substr($fin,0,10)>$terms['ejecucion_hasta']))throw new RuntimeException('OT fuera del período de ejecución acordado',409);
+    }
+
     public function cotizaciones(array $query): array {
         $from='FROM cotizaciones c JOIN obras o ON o.id=c.obra_id JOIN empresas e ON e.id=o.empresa_id WHERE 1=1';$params=[];
         $search=Paginator::search($query);
@@ -256,13 +314,14 @@ final class CatalogoOperativo {
         if(!$row)throw new RuntimeException('Cotización no encontrada',404);
         $q=$db->prepare("SELECT s.*,COALESCE((SELECT SUM(t.cantidad) FROM ot_servicios t JOIN ot_ordenes x ON x.id=t.ot_id WHERE x.cotizacion_id=s.cotizacion_id AND t.servicio_id=s.servicio_id AND x.estado<>'cancelada'),0) AS asignada FROM cotizacion_servicios s WHERE s.cotizacion_id=?");
         $q->execute([$id]);$row['servicios']=$q->fetchAll(PDO::FETCH_ASSOC);
-        $q=$db->prepare('SELECT id,numero_ot,estado FROM ot_ordenes WHERE cotizacion_id=? ORDER BY id');$q->execute([$id]);$row['ordenes']=$q->fetchAll(PDO::FETCH_ASSOC);
+        $q=$db->prepare('SELECT id,numero_ot,estado FROM ot_ordenes WHERE cotizacion_id=? ORDER BY id');$q->execute([$id]);$row['ordenes']=$q->fetchAll(PDO::FETCH_ASSOC);$row['condiciones_pactadas']=$this->commercialTerms($id);
         return $row;
     }
     public function crearCotizacion(array $data): int {
         $numero=self::text($data,'numero',40);$obra=self::positiveId($data['obra_id']??null);
         $moneda=$data['moneda']??'';if(!in_array($moneda,['CLP','UF'],true))throw new InvalidArgumentException('Moneda inválida');
         $lines=$data['servicios']??null;if(!is_array($lines)||!count($lines)||count($lines)>60)throw new InvalidArgumentException('Agrega entre 1 y 60 servicios');
+        $this->commercialReady();if(!is_array($data['pacto']??null))throw new InvalidArgumentException('Completa condiciones comerciales');
         $uf=$this->ufDiaria();$db=$this->db->connection();$db->beginTransaction();
         try{
             $q=$db->prepare('SELECT o.id FROM obras o JOIN empresas e ON e.id=o.empresa_id WHERE o.id=? AND o.activo=1 AND e.activo=1');$q->execute([$obra]);if(!$q->fetchColumn())throw new InvalidArgumentException('Obra inválida');
@@ -276,13 +335,25 @@ final class CatalogoOperativo {
                 if($price===null)throw new InvalidArgumentException('Configura la tarifa en '.$moneda.' del servicio '.$service['nombre']);
                 $put->execute([$id,$sid,$service['nombre'],$service['unidad'],$qty,$price,$service['moneda_base'],$service['precio_base'],$service['historial_id']]);
             }
+            $this->saveCommercialTerms($id,$data['pacto'],$moneda);
             $db->commit();return $id;
         }catch(\Throwable $e){if($db->inTransaction())$db->rollBack();if($e instanceof PDOException&&$e->getCode()==='23000')throw new RuntimeException('Número de cotización duplicado',409);throw $e;}
     }
-    public function estadoCotizacion(int $id,string $estado): void {
+    public function estadoCotizacion(int $id,string $estado,int $actor=0,string $evidence=''): void {
         $previous=['enviada'=>'borrador','aprobada'=>'enviada','rechazada'=>'enviada','vencida'=>'enviada'];
         if(!isset($previous[$estado]))throw new InvalidArgumentException('Estado inválido');
-        $q=$this->db->connection()->prepare('UPDATE cotizaciones SET estado=? WHERE id=? AND estado=?');$q->execute([$estado,$id,$previous[$estado]]);
-        if(!$q->rowCount())throw new RuntimeException('Transición no permitida',409);
+        $p=$this->db->connection();$p->beginTransaction();
+        try{
+            $q=$p->prepare('SELECT estado FROM cotizaciones WHERE id=? FOR UPDATE');$q->execute([$id]);
+            if($q->fetchColumn()!==$previous[$estado])throw new RuntimeException('Transición no permitida',409);
+            $t=$this->commercialTerms($id);
+            if($t!==null&&in_array($estado,['enviada','aprobada'],true)&&$t['oferta_hasta']<self::commercialToday())throw new RuntimeException('Oferta vencida; emitir nueva cotización',409);
+            if($t!==null&&$estado==='aprobada'){
+                $evidence=trim($evidence);if($actor<1||mb_strlen($evidence)<8||mb_strlen($evidence)>500)throw new InvalidArgumentException('Registra evidencia de aceptación del cliente (8–500 caracteres)');
+                $q=$p->prepare('UPDATE cotizacion_condiciones_pactadas SET aceptado_por=?,aceptado_el=UTC_TIMESTAMP(),evidencia_aceptacion=? WHERE cotizacion_id=? AND aceptado_el IS NULL');$q->execute([$actor,$evidence,$id]);if($q->rowCount()!==1)throw new RuntimeException('Aceptación ya registrada',409);
+            }
+            $q=$p->prepare('UPDATE cotizaciones SET estado=? WHERE id=? AND estado=?');$q->execute([$estado,$id,$previous[$estado]]);if(!$q->rowCount())throw new RuntimeException('Transición no permitida',409);
+            $p->commit();
+        }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
     }
 }
