@@ -20,4 +20,11 @@
 <button id="save" type="button" class="btn btn-outline-primary">Guardar borrador</button>
 <button id="reset" type="button" class="btn btn-link">Nuevo registro</button>
 </fieldset></div></form></section>
+<section id="classification" class="card mt-4 p-3" hidden>
+<h2>Clasificación preliminar USCS / AASHTO</h2><p>Solo suelo mineral, datos ficticios y perfil de tamices chileno. No emite informe ni guarda clasificación oficial.</p>
+<label for="classSample">ID de muestra</label><input id="classSample" class="form-control mb-2" type="number" min="1">
+<button id="classLoad" type="button" class="btn btn-outline-primary">Buscar ensayos guardados</button>
+<div id="classChoices" class="mt-2"></div><label class="mt-2"><input id="classMineral" type="checkbox"> Confirmo suelo mineral sin indicios orgánicos (prueba)</label>
+<button id="classRun" type="button" class="btn btn-primary mt-2" disabled>Calcular clasificación</button>
+<div id="classOutput" class="mt-3" role="status"></div></section>
 </main><script src="./ensayos-tecnicos.js" defer></script></body></html>

@@ -10,6 +10,30 @@ use RuntimeException;
 /** Persistencia de borradores piloto. El controlador valida sesión y configuración. */
 final class TechnicalFormRecord {
     public function __construct(private Database $db) {}
+    /** Selección explícita de versiones, no escoger automáticamente el último ensayo. */
+    public function classificationCandidates(int $sample): array {
+        $q=$this->db->connection()->prepare("SELECT r.id,r.version,e.ensayo_codigo,e.fecha FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id WHERE e.muestra_id=? AND r.estado='borrador' AND e.ensayo_codigo IN ('S01','S03','S04') ORDER BY r.id DESC LIMIT 200");
+        $q->execute([$sample]);return $q->fetchAll();
+    }
+    public function classifySample(int $sample,array $ids): array {
+        $q=$this->db->connection()->prepare("SELECT r.id,r.version,r.datos,e.ensayo_codigo,e.muestra_id FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id WHERE r.id=? AND e.muestra_id=? AND e.ensayo_codigo=? AND r.estado='borrador'");
+        $data=[];$sources=[];
+        foreach(['S01'=>TechnicalForm::GRAN,'S03'=>TechnicalForm::LL,'S04'=>TechnicalForm::LP] as $code=>$def){
+            $id=filter_var($ids[$code]??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            if($id===false)throw new InvalidArgumentException('Selecciona resultado '.$code);
+            $q->execute([$id,$sample,$code]);$r=$q->fetch();
+            if(!$r)throw new InvalidArgumentException('Resultado inexistente o de otra muestra: '.$code);
+            $v=json_decode($this->db->reportCrypto()->decryptBytes($id,$r['datos'],'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
+            if(($v['definicion_id']??null)!==$def||($v['requiere_repeticion']??true)!==false)throw new InvalidArgumentException('Resultado incompatible o requiere repetición: '.$code);
+            $data[$code]=$v;$sources[$code]=['resultado_id'=>$id,'version'=>(int)$r['version'],'definicion_id'=>$def];
+        }
+        $g=$data['S01'];$m=$g['mediciones']['campos'];
+        if($m['b']>0&&(float)$m['corte_mm']!==80.0)throw new InvalidArgumentException('Sobretamaño excluido bajo 80 mm: clasificación pendiente');
+        $ll=$data['S03']['resultados']['ll'];$lp=$data['S04']['resultados']['lp'];
+        if(!is_numeric($ll)||!is_numeric($lp))throw new InvalidArgumentException('Piloto requiere LL y LP numéricos; NP pendiente de validación');
+        return TechnicalForm::classify($g['curva'],(float)$ll,(float)$lp)+['muestra_id'=>$sample,'fuentes'=>$sources];
+    }
+
     public function save(int $sample,string $date,string $uuid,int $actor,string $definition,array $input): array {
         $payload=TechnicalForm::calculate($definition,$input);
         $pdo=$this->db->connection();

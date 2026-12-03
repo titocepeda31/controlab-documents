@@ -95,3 +95,5 @@ $technicalForms = new \Demo\Controllers\TechnicalFormController($db,$config);
 $app->get('/api/ensayos-tecnicos/definiciones',[$technicalForms,'catalog']);
 $app->post('/api/ensayos-tecnicos/calcular',[$technicalForms,'preview']);
 $app->post('/api/ensayos-tecnicos/guardar',[$technicalForms,'save']);
+
+$app->post('/api/ensayos-tecnicos/clasificar',[$technicalForms,'classification']);

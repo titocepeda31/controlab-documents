@@ -27,6 +27,16 @@ final class TechnicalFormController {
         Security::requireRole('administrador');Security::csrf($r);
         return Http::json($s,$this->payload(Http::jsonBody($r)));
     }
+    public function classification(Request $r,Response $s): Response {
+        Security::requireRole('administrador');Security::csrf($r);
+        if(($this->config['technical_forms_test_write']??false)!==true)throw new RuntimeException('Clasificación habilitada solo en entorno de pruebas',403);
+        $a=Http::jsonBody($r);$sample=filter_var($a['muestra_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+        if($sample===false)throw new InvalidArgumentException('Muestra inválida');
+        $model=new \Demo\Models\TechnicalFormRecord($this->db);
+        if(!isset($a['resultados']))return Http::json($s,['candidatos'=>$model->classificationCandidates($sample)]);
+        if(!is_array($a['resultados'])||($a['mineral_confirmado']??false)!==true)throw new InvalidArgumentException('Confirma suelo mineral no orgánico para el piloto');
+        return Http::json($s,$model->classifySample($sample,$a['resultados']));
+    }
     public function save(Request $r,Response $s): Response {
         $u=Security::requireRole('administrador');Security::csrf($r);
         if(($this->config['technical_forms_test_write']??false)!==true)
