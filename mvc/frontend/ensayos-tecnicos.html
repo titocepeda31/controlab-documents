@@ -27,4 +27,12 @@
 <div id="classChoices" class="mt-2"></div><label class="mt-2"><input id="classMineral" type="checkbox"> Confirmo suelo mineral sin indicios orgánicos (prueba)</label>
 <button id="classRun" type="button" class="btn btn-primary mt-2" disabled>Calcular clasificación</button>
 <div id="classOutput" class="mt-3" role="status"></div></section>
+<section id="relativeDensity" class="card mt-4 p-3" hidden>
+<h2>Densidad relativa preliminar</h2><p>Solo pruebas: selecciona las dos referencias de la misma muestra. La densidad seca de terreno es declarada hasta CL-009.</p>
+<label for="drSample">ID de muestra ficticia</label><input id="drSample" class="form-control mb-2" type="number" min="1">
+<button id="drLoad" type="button" class="btn btn-outline-primary">Buscar referencias guardadas</button>
+<div id="drChoices" class="mt-2"></div>
+<label for="drField">Densidad seca de terreno (kg/m³)</label><input id="drField" class="form-control mb-2" inputmode="decimal">
+<label for="drOrigin">Origen / identificación de medición</label><input id="drOrigin" class="form-control mb-2" maxlength="500">
+<button id="drRun" type="button" class="btn btn-primary" disabled>Calcular densidad relativa</button><div id="drOutput" class="mt-3" role="status"></div></section>
 </main><script src="./ensayos-tecnicos.js" defer></script></body></html>

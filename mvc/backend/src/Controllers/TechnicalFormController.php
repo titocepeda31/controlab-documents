@@ -37,6 +37,17 @@ final class TechnicalFormController {
         if(!is_array($a['resultados'])||($a['mineral_confirmado']??false)!==true)throw new InvalidArgumentException('Confirma suelo mineral no orgánico para el piloto');
         return Http::json($s,$model->classifySample($sample,$a['resultados']));
     }
+    public function relativeDensity(Request $r,Response $s): Response {
+        Security::requireRole('administrador');Security::csrf($r);
+        if(($this->config['technical_forms_test_write']??false)!==true)throw new RuntimeException('Solo entorno de pruebas',403);
+        $a=Http::jsonBody($r);$sample=filter_var($a['muestra_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+        if($sample===false)throw new InvalidArgumentException('Muestra inválida');
+        $model=new \Demo\Models\TechnicalFormRecord($this->db);
+        if(!isset($a['resultados']))return Http::json($s,['candidatos'=>$model->densityCandidates($sample)]);
+        $field=$a['densidad_terreno_kg_m3']??null;$origin=$a['origen']??null;
+        if(!is_array($a['resultados'])||!is_numeric($field)||!is_string($origin))throw new InvalidArgumentException('Completa referencias y densidad seca de terreno en kg/m³');
+        return Http::json($s,$model->relativeSample($sample,$a['resultados'],(float)$field,$origin));
+    }
     public function save(Request $r,Response $s): Response {
         $u=Security::requireRole('administrador');Security::csrf($r);
         if(($this->config['technical_forms_test_write']??false)!==true)

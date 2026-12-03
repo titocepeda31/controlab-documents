@@ -97,3 +97,5 @@ $app->post('/api/ensayos-tecnicos/calcular',[$technicalForms,'preview']);
 $app->post('/api/ensayos-tecnicos/guardar',[$technicalForms,'save']);
 
 $app->post('/api/ensayos-tecnicos/clasificar',[$technicalForms,'classification']);
+
+$app->post('/api/ensayos-tecnicos/densidad-relativa',[$technicalForms,'relativeDensity']);
