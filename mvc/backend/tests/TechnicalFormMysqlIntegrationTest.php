@@ -278,7 +278,28 @@ require_once __DIR__.'/../src/Core/PilotReportPdf.php';
 $pdf=\Demo\Core\PilotReportPdf::render($typed);
 verify(str_starts_with($pdf,'%PDF-1.4')&&str_ends_with($pdf,"%%EOF\n"),'PDF servidor combinado');
 verify(strlen($pdf)>5000,'PDF no vacío');
+$p->exec(file_get_contents(__DIR__.'/../../database/crear_informes_archivados_piloto.sql'));
+$uuid='a0000000-0000-4000-8000-000000000001';
+$arch=$model->archiveCreate(1,1,[],$ids,'',[],[],'I11',$uuid);
+verify($arch['numero']==='PIL-OB1-000001'&&$arch['version']===1,'correlativo piloto separado');
+$again=$model->archiveCreate(1,1,[],$ids,'',[],[],'I11',$uuid);
+verify($again['repetido']&&$again['version_id']===$arch['version_id'],'reintento idempotente');
+try{$model->archiveCreate(1,1,[],[$ids[0]],'',[],[],'I11',$uuid);throw new LogicException('UUID reutilizado');}catch(RuntimeException $e){verify($e->getCode()===409,'UUID distinto contenido bloqueado');}
+$aid=$arch['version_id'];$savedPdf=$model->archivePdf($aid)['pdf'];verify(hash('sha256',$savedPdf)===$arch['pdf_hash'],'bytes exactos');
+$q=$p->prepare('SELECT datos,pdf FROM lab_informes_versiones_piloto WHERE id=?');$q->execute([$aid]);$enc=$q->fetch();verify(str_starts_with($enc['datos'],'enc:v1:')&&str_starts_with($enc['pdf'],'enc:v1:'),'archivo cifrado');
+try{$model->archiveReview($aid,1,$arch['pdf_hash'],'Cotejo ficticio',true);throw new LogicException('Auto revisión');}catch(RuntimeException $e){verify($e->getCode()===409,'autor no revisa informe');}
+$model->archiveReview($aid,2,$arch['pdf_hash'],'Cotejo ficticio CI',true);
+verify($model->archiveDetail($aid)['revision']['pdf_hash']===$arch['pdf_hash'],'constancia ligada a PDF');
+$v2=$model->archiveCreate(1,1,[],[$ids[0]],'',[],[],'I11','a0000000-0000-4000-8000-000000000002',$aid,'Corrección ficticia CI');
+verify($v2['numero']===$arch['numero']&&$v2['version']===2,'misma numeración nueva versión');
+try{$model->archivePdf($aid);throw new LogicException('Histórico vigente');}catch(RuntimeException $e){verify($e->getCode()===409,'histórico bloqueado normalmente');}
+verify($model->archivePdf($aid,true)['pdf']===$savedPdf,'histórico exacto');
+$newReport=$model->archiveCreate(1,1,[],[$ids[1]],'',[],[],'I11','a0000000-0000-4000-8000-000000000003');
+verify($newReport['numero']==='PIL-OB1-000002'&&count($model->archiveList(1)['versiones'])===3,'correlativo por obra e historial');
 $model->revokePilotReference('externo',$nr['id'],2,'CI revoca informe');
+verify($model->archiveDetail($v2['version_id'])['vigencia']['estado']==='afectado','archivo afectado por revocación');
+try{$model->archivePdf($v2['version_id']);throw new LogicException('PDF afectado disponible normalmente');}catch(RuntimeException $e){verify($e->getCode()===409,'archivo afectado bloqueado');}
+verify(hash('sha256',$model->archivePdf($v2['version_id'],true)['pdf'])===$v2['pdf_hash'],'copia histórica conserva bytes');
 try{$model->composedReport(1,$labIds,$ids,'CI');throw new LogicException('Combinado inválido');}catch(RuntimeException $e){verify($e->getCode()===409,'bloqueo combinado');}
 try{$model->densityReport(1,$ids);throw new LogicException('Informe con fuente revocada');}catch(RuntimeException $e){verify($e->getCode()===409,'referencia revocada bloquea regeneración');}
 $model->changeCompetence(1,2,'S02','revocada',null,'CI revoca');

@@ -21,7 +21,9 @@ final class PilotReportPdf {
     public static function render(array $report):string {
         if(($report['emision_oficial']??null)!==false||empty($report['paginas'])||count($report['paginas'])>500)throw new InvalidArgumentException('Informe piloto inválido o demasiado extenso');
         if(!function_exists('iconv'))throw new RuntimeException('PDF requiere extensión iconv',409);
-        $p=new self();$p->title=$report['tipo_informe']['nombre']??'Composición libre de ensayos';$p->generated=$report['generado_utc'];
+        $p=new self();$p->title=$report['tipo_informe']['nombre']??'Composición libre de ensayos';
+        if(isset($report['archivo_piloto']))$p->title.=' | '.$report['archivo_piloto']['numero'].' v'.$report['archivo_piloto']['version'];
+        $p->generated=$report['generado_utc'];
         foreach($report['paginas'] as $page)$p->section($page);
         return $p->finish();
     }

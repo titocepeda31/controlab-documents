@@ -917,7 +917,7 @@ final class TechnicalFormRecord {
         if(!$lab&&!$field&&!$extra&&!$explorations)throw new InvalidArgumentException('Selecciona resultados');
         $note=trim($note);if(mb_strlen($note)>1000)throw new InvalidArgumentException('Justificación demasiado extensa');
         $seen=[];$normalize=static function(array $list)use(&$seen):array{$out=[];foreach($list as $v){$id=filter_var($v,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);if($id===false||isset($seen[$id]))throw new InvalidArgumentException('ID inválido o repetido');$seen[$id]=true;$out[]=$id;}return $out;};
-        $lab=$normalize($lab);$field=$normalize($field);$extra=$normalize($extra);$seen=[];$explorations=$normalize($explorations);$p=$this->db->connection();$p->beginTransaction();
+        $lab=$normalize($lab);$field=$normalize($field);$extra=$normalize($extra);$seen=[];$explorations=$normalize($explorations);$p=$this->db->connection();$ownTransaction=!$p->inTransaction();if($ownTransaction)$p->beginTransaction();
         try{
             $header=$this->reportOrder($ot,true);$pages=[];$groups=[];$points=[];$labRecords=[];$fieldRecords=[];$extraRecords=[];$exRecords=[];
             foreach($lab as $id){$r=$this->reportLab($id,$ot,$header,true);
@@ -934,7 +934,131 @@ final class TechnicalFormRecord {
             foreach($extra as $id){$r=$this->reportExtra($id,$ot,$header,true);$extraRecords[]=$r;array_push($pages,...self::reportExtraPages($r,$type));}
             foreach($explorations as $id){$r=$this->reportExploration($id,$ot,$header,true);$exRecords[]=$r;array_push($pages,...self::reportExtraPages($r,$type),...self::reportProfilePages($r,$type));}
             $catalog=self::validateReportType($type,$labRecords,$fieldRecords,$extraRecords,$exRecords);
-            $report=self::reportPages($pages,$header,count($lab)+count($field)+count($extra)+count($explorations));$report['tipo_informe']=$catalog;$p->commit();return $report;
+            $report=self::reportPages($pages,$header,count($lab)+count($field)+count($extra)+count($explorations));$report['tipo_informe']=$catalog;if($ownTransaction)$p->commit();return $report;
+        }catch(\Throwable $e){if($ownTransaction&&$p->inTransaction())$p->rollBack();throw $e;}
+    }
+
+
+    private function archiveReady():void{
+        $q=$this->db->connection()->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('lab_informes_piloto','lab_informes_versiones_piloto','lab_informes_revision_piloto','obras') AND ENGINE='InnoDB'");
+        if((int)$q->fetchColumn()!==4)throw new RuntimeException('Aplicar migración CL-012.6 en copia de pruebas',409);
+    }
+    private static function archiveJson(array $v):string{return json_encode($v,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_PRESERVE_ZERO_FRACTION);}
+    private static function archiveReportHash(array $report):string{
+        unset($report['generado_utc'],$report['archivo_piloto']);
+        return hash('sha256',self::archiveJson($report));
+    }
+    private static function archiveSelection(int $ot,array $lab,array $field,string $note,array $extra,array $explorations,string $type):array{
+        $normalize=static function(array $a,int $max):array{
+            if(!array_is_list($a)||count($a)>$max)throw new InvalidArgumentException('Selección de informe inválida');
+            $out=[];foreach($a as $value){$id=filter_var($value,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);if($id===false)throw new InvalidArgumentException('ID inválido');$out[]=$id;}return $out;
+        };
+        if($ot<1||mb_strlen($note)>1000||($type!=='libre'&&!isset(self::reportCatalog()[$type])))throw new InvalidArgumentException('Selección inválida');
+        return ['ot'=>$ot,'lab'=>$normalize($lab,20),'field'=>$normalize($field,60),'note'=>trim($note),'extra'=>$normalize($extra,20),'explorations'=>$normalize($explorations,10),'type'=>$type];
+    }
+    private function archiveCompose(array $s):array{
+        return $this->composedReport($s['ot'],$s['lab'],$s['field'],$s['note'],$s['extra'],$s['explorations'],$s['type']);
+    }
+    private function archiveRoot(int $id,bool $lock=false):array{
+        $q=$this->db->connection()->prepare('SELECT * FROM lab_informes_piloto WHERE id=?'.($lock?' FOR UPDATE':''));
+        $q->execute([$id]);$r=$q->fetch();if(!$r)throw new RuntimeException('Informe piloto inexistente',404);return $r;
+    }
+    private static function archiveNumber(array $root):string{
+        return 'PIL-OB'.(int)$root['obra_id'].'-'.str_pad((string)$root['correlativo'],6,'0',STR_PAD_LEFT);
+    }
+    private function archiveMeta(array $root,array $row):array{
+        return ['informe_id'=>(int)$root['id'],'version_id'=>(int)$row['id'],'numero'=>self::archiveNumber($root),'version'=>(int)$row['version'],'ot_id'=>(int)$root['ot_id'],'obra_id'=>(int)$root['obra_id'],'autor_id'=>(int)$root['autor_id'],'creado_el'=>$row['creado_el'],'pdf_hash'=>$row['pdf_hash'],'emision_oficial'=>false];
+    }
+    public function archiveCreate(int $actor,int $ot,array $lab,array $field,string $note,array $extra,array $explorations,string $type,string $uuid,?int $previous=null,string $reason=''):array{
+        $this->archiveReady();$selection=self::archiveSelection($ot,$lab,$field,$note,$extra,$explorations,$type);
+        if(!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D',$uuid))throw new InvalidArgumentException('UUID de envío inválido');
+        $reason=trim($reason);if(mb_strlen($reason)>1000||($previous!==null&&mb_strlen($reason)<8)||($previous===null&&$reason!==''))throw new InvalidArgumentException('Motivo de nueva versión requerido (8–1000 caracteres)');
+        $requestHash=hash('sha256',self::archiveJson(['selection'=>$selection,'previous'=>$previous,'reason'=>$reason]));
+        $p=$this->db->connection();$p->beginTransaction();
+        try{
+            // Serialize requests by actor, and numbers by the locked work row.
+            $u=$this->technicalUser($actor,true);
+            if((int)$u['activo']!==1||!in_array($u['rol'],['administrador','laboratorista','digitador'],true))throw new RuntimeException('Usuario técnico activo requerido',403);
+            $q=$p->prepare('SELECT id,informe_id,version,solicitud_hash,pdf_hash,creado_el FROM lab_informes_versiones_piloto WHERE actor_id=? AND client_uuid=? FOR UPDATE');$q->execute([$actor,$uuid]);$old=$q->fetch();
+            if($old){if(!hash_equals($old['solicitud_hash'],$requestHash))throw new RuntimeException('UUID reutilizado para otra selección',409);$root=$this->archiveRoot((int)$old['informe_id'],true);$p->commit();return $this->archiveMeta($root,$old)+['repetido'=>true];}
+            $report=$this->archiveCompose($selection);$head=$report['paginas'][0]['encabezado'];$obra=(int)$head['obra_id'];
+            $q=$p->prepare('SELECT id FROM obras WHERE id=? FOR UPDATE');$q->execute([$obra]);if(!$q->fetchColumn())throw new RuntimeException('Obra no disponible',409);
+            $version=1;
+            if($previous===null){
+                $q=$p->prepare('SELECT COALESCE(MAX(correlativo),0) FROM lab_informes_piloto WHERE obra_id=?');$q->execute([$obra]);$number=(int)$q->fetchColumn()+1;
+                $q=$p->prepare('INSERT INTO lab_informes_piloto(obra_id,ot_id,correlativo,autor_id) VALUES(?,?,?,?)');$q->execute([$obra,$ot,$number,$actor]);$root=$this->archiveRoot((int)$p->lastInsertId(),true);
+            }else{
+                $q=$p->prepare('SELECT informe_id,version FROM lab_informes_versiones_piloto WHERE id=? FOR UPDATE');$q->execute([$previous]);$v=$q->fetch();if(!$v)throw new RuntimeException('Versión anterior inexistente',404);
+                $root=$this->archiveRoot((int)$v['informe_id'],true);
+                if((int)$root['autor_id']!==$actor)throw new RuntimeException('Solo el autor genera nuevas versiones',403);
+                if((int)$root['ot_id']!==$ot||(int)$root['obra_id']!==$obra)throw new InvalidArgumentException('Nueva versión debe mantener OT y obra');
+                $q=$p->prepare('SELECT MAX(version) FROM lab_informes_versiones_piloto WHERE informe_id=?');$q->execute([$root['id']]);$last=(int)$q->fetchColumn();
+                if($last!==(int)$v['version'])throw new RuntimeException('Selecciona la última versión del informe',409);$version=$last+1;
+            }
+            $report['archivo_piloto']=['numero'=>self::archiveNumber($root),'version'=>$version];
+            $bytes=\Demo\Core\PilotReportPdf::render($report);
+            $snapshot=['selection'=>$selection,'report'=>$report,'anterior_id'=>$previous,'motivo'=>$reason,'emision_oficial'=>false];
+            $json=self::archiveJson($snapshot);if(strlen($json)>8*1024*1024||strlen($bytes)>8*1024*1024)throw new InvalidArgumentException('Informe demasiado extenso para archivo piloto; reducir selección');
+            $hash=hash('sha256',$json);$pdfHash=hash('sha256',$bytes);
+            $q=$p->prepare('INSERT INTO lab_informes_versiones_piloto(informe_id,version,actor_id,client_uuid,solicitud_hash,datos_hash,pdf_hash) VALUES(?,?,?,?,?,?,?)');
+            $q->execute([$root['id'],$version,$actor,$uuid,$requestHash,$hash,$pdfHash]);$id=(int)$p->lastInsertId();$crypto=$this->db->reportCrypto();
+            $q=$p->prepare('UPDATE lab_informes_versiones_piloto SET datos=?,pdf=? WHERE id=?');$q->bindValue(1,$crypto->encryptBytes($id,$json,'lab_informe_snapshot_piloto'));$q->bindValue(2,$crypto->encryptBytes($id,$bytes,'lab_informe_pdf_piloto'),\PDO::PARAM_LOB);$q->bindValue(3,$id,\PDO::PARAM_INT);$q->execute();
+            $q=$p->prepare('SELECT id,version,pdf_hash,creado_el FROM lab_informes_versiones_piloto WHERE id=?');$q->execute([$id]);$r=$q->fetch();$p->commit();return $this->archiveMeta($root,$r)+['repetido'=>false];
+        }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
+    }
+    private function archiveLoad(int $id,bool $lock=false):array{
+        $this->archiveReady();$p=$this->db->connection();$q=$p->prepare('SELECT * FROM lab_informes_versiones_piloto WHERE id=?'.($lock?' FOR UPDATE':''));$q->execute([$id]);$r=$q->fetch();if(!$r)throw new RuntimeException('Versión de informe piloto inexistente',404);
+        $root=$this->archiveRoot((int)$r['informe_id'],$lock);$crypto=$this->db->reportCrypto();
+        $json=$crypto->decryptBytes($id,$r['datos'],'lab_informe_snapshot_piloto');$pdf=$crypto->decryptBytes($id,$r['pdf'],'lab_informe_pdf_piloto');
+        if(!hash_equals($r['datos_hash'],hash('sha256',$json))||!hash_equals($r['pdf_hash'],hash('sha256',$pdf))||!str_starts_with($pdf,'%PDF-'))throw new RuntimeException('Integridad de archivo no verificada',409);
+        $snap=json_decode($json,true,512,JSON_THROW_ON_ERROR);
+        if(($snap['emision_oficial']??null)!==false||($snap['report']['archivo_piloto']??null)!==['numero'=>self::archiveNumber($root),'version'=>(int)$r['version']]||($snap['selection']['ot']??null)!==(int)$root['ot_id'])throw new RuntimeException('Archivo piloto inconsistente',409);
+        $q=$p->prepare('SELECT MAX(version) FROM lab_informes_versiones_piloto WHERE informe_id=?');$q->execute([$root['id']]);$latest=(int)$q->fetchColumn()===(int)$r['version'];
+        $q=$p->prepare('SELECT * FROM lab_informes_revision_piloto WHERE version_id=?'.($lock?' FOR UPDATE':''));$q->execute([$id]);$event=$q->fetch();$review=null;
+        if($event){$review=json_decode($crypto->decryptBytes((int)$event['id'],$event['datos'],'lab_informe_revision_piloto'),true,512,JSON_THROW_ON_ERROR);
+            if(($review['version_id']??null)!==$id||($review['actor_id']??null)!==(int)$event['actor_id']||($review['pdf_hash']??null)!==$r['pdf_hash']||($review['datos_hash']??null)!==$r['datos_hash']||(int)$event['actor_id']===(int)$root['autor_id'])throw new RuntimeException('Constancia de revisión inconsistente',409);
+            $review['fecha']=$event['creado_el'];
+        }
+        return ['meta'=>$this->archiveMeta($root,$r),'snapshot'=>$snap,'pdf'=>$pdf,'latest'=>$latest,'review'=>$review,'datos_hash'=>$r['datos_hash']];
+    }
+    private function archiveValidity(array $v):array{
+        if(!$v['latest'])return ['estado'=>'historico','motivo'=>'Existe una versión posterior'];
+        try{$fresh=$this->archiveCompose($v['snapshot']['selection']);}
+        catch(InvalidArgumentException $e){return ['estado'=>'afectado','motivo'=>$e->getMessage()];}
+        catch(RuntimeException $e){if(!in_array($e->getCode(),[403,404,409],true))throw $e;return ['estado'=>'afectado','motivo'=>$e->getMessage()];}
+        if(!hash_equals(self::archiveReportHash($v['snapshot']['report']),self::archiveReportHash($fresh)))return ['estado'=>'afectado','motivo'=>'Cambió un antecedente o la composición; generar nueva versión'];
+        return ['estado'=>'vigente','motivo'=>'Coincide con la composición actual de prueba'];
+    }
+    public function archiveDetail(int $id):array{
+        $p=$this->db->connection();$p->beginTransaction();try{$v=$this->archiveLoad($id,true);$status=$this->archiveValidity($v);$p->commit();return $v['meta']+['vigencia'=>$status,'revision'=>$v['review'],'motivo_version'=>$v['snapshot']['motivo'],'anterior_id'=>$v['snapshot']['anterior_id'],'selection'=>$v['snapshot']['selection']];}catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
+    }
+    public function archiveList(int $ot,int $before=0):array{
+        $this->archiveReady();$p=$this->db->connection();
+        $q=$p->prepare('SELECT i.id AS informe_id,i.obra_id,i.ot_id,i.correlativo,i.autor_id,v.id,v.version,v.pdf_hash,v.creado_el FROM lab_informes_piloto i JOIN lab_informes_versiones_piloto v ON v.informe_id=i.id WHERE i.ot_id=?'.($before>0?' AND v.id<?':'').' ORDER BY v.id DESC LIMIT 101');
+        $q->execute($before>0?[$ot,$before]:[$ot]);$rows=$q->fetchAll();$more=count($rows)>100;$rows=array_slice($rows,0,100);$out=[];
+        foreach($rows as $r){$root=$r;$root['id']=$r['informe_id'];$out[]=$this->archiveMeta($root,$r);}
+        return ['versiones'=>$out,'siguiente'=>$more?(int)end($rows)['id']:null,'emision_oficial'=>false];
+    }
+    public function archivePdf(int $id,bool $historical=false):array{
+        $p=$this->db->connection();$p->beginTransaction();
+        try{$v=$this->archiveLoad($id,true);$status=$this->archiveValidity($v);
+            if(!$historical&&$status['estado']!=='vigente')throw new RuntimeException('Archivo no vigente; consultar como histórico explícitamente',409);
+            $p->commit();return ['pdf'=>$v['pdf'],'nombre'=>$v['meta']['numero'].'-v'.$v['meta']['version'].($historical?'-HISTORICO':'').'.pdf'];
+        }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
+    }
+    public function archiveReview(int $id,int $actor,string $expected,string $note,bool $confirm):array{
+        $note=trim($note);if(!$confirm||mb_strlen($note)<8||mb_strlen($note)>1000)throw new InvalidArgumentException('Confirma el cotejo e indica evidencia de 8–1000 caracteres');
+        $p=$this->db->connection();$p->beginTransaction();
+        try{
+            $v=$this->archiveLoad($id,true);
+            if($v['meta']['autor_id']===$actor||$v['review']!==null||!hash_equals($v['meta']['pdf_hash'],$expected))throw new RuntimeException('Se requiere segundo usuario, versión sin constancia y hash exacto',409);
+            if($this->archiveValidity($v)['estado']!=='vigente')throw new RuntimeException('Informe no vigente',409);
+            $codes=[];foreach($v['snapshot']['report']['paginas'] as $page)$codes[$page['metodo']]=true;
+            $competences=[];foreach(array_keys($codes) as $code)$competences[]=$this->requireCompetence($actor,$code);
+            $review=['version_id'=>$id,'actor_id'=>$actor,'pdf_hash'=>$v['meta']['pdf_hash'],'datos_hash'=>$v['datos_hash'],'nota'=>$note,'competencias'=>$competences,'cotejo_confirmado'=>true,'tipo'=>'constancia_revision_piloto','emision_oficial'=>false];
+            $q=$p->prepare('INSERT INTO lab_informes_revision_piloto(version_id,actor_id) VALUES(?,?)');$q->execute([$id,$actor]);$event=(int)$p->lastInsertId();
+            $q=$p->prepare('UPDATE lab_informes_revision_piloto SET datos=? WHERE id=?');$q->execute([$this->db->reportCrypto()->encryptBytes($event,self::archiveJson($review),'lab_informe_revision_piloto'),$event]);
+            $p->commit();return ['id'=>$event,'version_id'=>$id,'constancia'=>true,'emision_oficial'=>false];
         }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
     }
 
