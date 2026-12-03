@@ -572,13 +572,15 @@ final class TechnicalForm {
             $t('fecha','Fecha de ensayo (AAAA-MM-DD)',true,10),$t('estructura','Estructura común'),$t('capa','Capa común'),
             $t('sector','Sector/tramo común'),$t('ejecutor','Laboratorista'),$t('equipo','Identificación equipo'),
             $t('calibracion','Referencia de calibración/verificación'),
-            $s('referencia','Referencia de compactación',['sin_referencia','proctor','relativa']),
+            $s('referencia','Referencia de compactación',['sin_referencia','proctor_revisado','relativa_revisada','proctor','relativa']),
+            $id('referencia_revisada_id','ID referencia revisada común'),$t('aplicabilidad','Justificación de aplicabilidad de referencia revisada',false,500),
             $id('proctor_id','ID resultado Proctor'),$id('dmin_id','ID resultado densidad mínima'),$id('dmax_id','ID resultado densidad máxima')],
             'punto'=>[$t('codigo','Código del control',true,80),$t('ubicacion','Ubicación precisa (referencia física)'),
                 $t('estructura','Estructura (si difiere)',false),$t('capa','Capa (si difiere)',false),
                 $t('sector','Sector (si difiere)',false),$t('kilometraje','Kilometraje / progresiva',false,80),
                 $t('lado','Eje / lado',false,80),$n('profundidad_cm','Profundidad','cm',true,0,1000),
                 $n('espesor_cm','Espesor de capa','cm',false,0,1000),$t('hora','Hora (HH:MM)',false,5),
+                $id('referencia_revisada_id','Referencia revisada distinta (opcional)'),$t('aplicabilidad','Justificación específica (si cambia referencia)',false,500),
                 $id('proctor_id','Proctor distinto (opcional)'),$id('dmin_id','Mínima distinta (opcional)'),$id('dmax_id','Máxima distinta (opcional)'),
                 $t('observaciones','Observaciones',false,500)],
             'S14'=>[$s('modo','Modo registrado por equipo',['transmision_directa','retrodispersion']),$n('duracion_s','Tiempo de lectura','s',true,1,3600),
@@ -600,9 +602,11 @@ final class TechnicalForm {
         if(!in_array($method,['S14','S15'],true)||!array_is_list($rows)||count($rows)<1||count($rows)>60)
             throw new InvalidArgumentException('Método o cantidad de controles inválidos (1–60)');
         $c=self::fields($schema['comunes'],$common);
-        foreach(['ot_id','material_id','proctor_id','dmin_id','dmax_id'] as $key)if($c[$key]!==null&&floor($c[$key])!==$c[$key])throw new InvalidArgumentException('ID entero requerido: '.$key);
+        foreach(['ot_id','material_id','proctor_id','dmin_id','dmax_id','referencia_revisada_id'] as $key)if($c[$key]!==null&&floor($c[$key])!==$c[$key])throw new InvalidArgumentException('ID entero requerido: '.$key);
         $date=\DateTimeImmutable::createFromFormat('!Y-m-d',$c['fecha']);
         if(!$date||$date->format('Y-m-d')!==$c['fecha'])throw new InvalidArgumentException('Fecha inválida');
+        $reviewed=in_array($c['referencia'],['proctor_revisado','relativa_revisada'],true);
+        if(!$reviewed&&($c['referencia_revisada_id']!==null||$c['aplicabilidad']!==null))throw new InvalidArgumentException('No mezclar referencias revisadas y directas');
         $out=[];$seen=[];
         foreach($rows as $i=>$row){
             if(!is_array($row)||!is_array($row['punto']??null)||!is_array($row['mediciones']??null))throw new InvalidArgumentException('Control inválido');
@@ -613,6 +617,16 @@ final class TechnicalForm {
             $key=mb_strtolower($p['codigo']);if(isset($seen[$key]))throw new InvalidArgumentException('Código de control repetido');$seen[$key]=true;
             if($p['hora']!==null&&!preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/D',$p['hora']))throw new InvalidArgumentException('Hora inválida');
             $ref=$c['referencia'];
+            if($reviewed){
+                $override=$p['referencia_revisada_id'];$p['referencia_revisada_id']=$override??$c['referencia_revisada_id'];
+                if($p['referencia_revisada_id']===null||floor($p['referencia_revisada_id'])!==$p['referencia_revisada_id']||$p['proctor_id']!==null||$p['dmin_id']!==null||$p['dmax_id']!==null)throw new InvalidArgumentException('Selecciona referencia revisada sin IDs directos');
+                if($override!==null&&$override!==$c['referencia_revisada_id']&&trim((string)$p['aplicabilidad'])==='')throw new InvalidArgumentException('Justifica referencia diferente por control');
+                $p['aplicabilidad']=$p['aplicabilidad']??$c['aplicabilidad'];
+                if(trim((string)$p['aplicabilidad'])==='')throw new InvalidArgumentException('Justifica aplicabilidad de referencia al punto');
+            }else{
+                if($p['referencia_revisada_id']!==null||$p['aplicabilidad']!==null)throw new InvalidArgumentException('No mezclar referencias revisadas y directas');
+                unset($p['referencia_revisada_id'],$p['aplicabilidad']);
+            }
             if(($ref==='sin_referencia'&&($p['proctor_id']!==null||$p['dmin_id']!==null||$p['dmax_id']!==null))||
                ($ref==='proctor'&&($p['proctor_id']===null||$p['dmin_id']!==null||$p['dmax_id']!==null))||
                ($ref==='relativa'&&($p['proctor_id']!==null||$p['dmin_id']===null||$p['dmax_id']===null)))
@@ -639,7 +653,7 @@ final class TechnicalForm {
             $r+=['dch_kg_m3'=>$wet,'humedad_pct'=>$w,'dcs_kg_m3'=>$dry,'compactacion_pct'=>null,'densidad_relativa_pct'=>null];
             $out[]=['version_payload'=>2,'definicion_id'=>$method.'-campo-piloto-v1','version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,
                 'referencia_consultada'=>$method==='S14'?'MC-V8 8.502.1/8.502.2 (referencia histórica; edición aplicable pendiente)':'MC-V8 8.102.9 histórico, cono convencional sin sobretamaño',
-                'alcance'=>'piloto_no_validado','contexto'=>['comunes'=>$c,'punto'=>$p],'mediciones'=>$m,'resultados'=>$r,'avisos'=>$warnings];
+                'alcance'=>'piloto_no_validado','contexto'=>['comunes'=>$reviewed?$c:array_diff_key($c,array_flip(['referencia_revisada_id','aplicabilidad'])),'punto'=>$p],'mediciones'=>$m,'resultados'=>$r,'avisos'=>$warnings];
         }
         return $out;
     }

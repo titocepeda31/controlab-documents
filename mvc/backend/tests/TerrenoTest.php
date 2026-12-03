@@ -21,5 +21,9 @@ function fieldInput(int $count=14,string $method='S14'):array{
     $r[1]['punto']['codigo']=$r[0]['punto']['codigo'];fieldReject(fn()=>TechnicalForm::fieldBatch('S14',$c,$r));
     [$c,$r]=fieldInput(1,'S15');$v=TechnicalForm::fieldBatch('S15',$c,$r)[0];fieldCheck(abs($v['resultados']['dcs_kg_m3']-1800)<1e-8&&abs($v['resultados']['volumen_perforacion_cm3']-2000)<1e-8,'cono');
     $r[0]['mediciones']['arena_final_g']=6000;fieldReject(fn()=>TechnicalForm::fieldBatch('S15',$c,$r));
+    [$c,$r]=fieldInput(2);$c['referencia']='proctor_revisado';$c['referencia_revisada_id']=10;$c['aplicabilidad']='CI';$r[1]['punto']['referencia_revisada_id']=11;$r[1]['punto']['aplicabilidad']='CI excepción';
+    $v=TechnicalForm::fieldBatch('S14',$c,$r);fieldCheck($v[0]['contexto']['punto']['referencia_revisada_id']===10.0&&$v[1]['contexto']['punto']['referencia_revisada_id']===11.0,'referencia por punto');
+    $r[1]['punto']['aplicabilidad']=null;fieldReject(fn()=>TechnicalForm::fieldBatch('S14',$c,$r));
+    [$c,$r]=fieldInput(1);$v=TechnicalForm::fieldBatch('S14',$c,$r);fieldCheck(!array_key_exists('referencia_revisada_id',$v[0]['contexto']['punto']),'compatibilidad payload anterior');
     echo "OK terreno: lote 14, herencia, nuclear, cono y validaciones\n";
 })();

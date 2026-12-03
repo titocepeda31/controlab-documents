@@ -76,6 +76,7 @@ final class TechnicalFormRecord {
     }
     public function fieldBatch(string $method,array $common,array $rows,int $actor,bool $write):array{
         $records=TechnicalForm::fieldBatch($method,$common,$rows);
+        if(in_array($records[0]['contexto']['comunes']['referencia'],['proctor_revisado','relativa_revisada'],true))$this->reviewReady();
         return $this->persistFieldRecords($method,$records,$rows,$actor,$write);
     }
     public function waterSave(string $method,array $input,int $actor,string $uuid):array{
@@ -100,11 +101,24 @@ final class TechnicalFormRecord {
         try{
             $q=$pdo->prepare("SELECT m.id,m.nombre,m.obra_id,d.identificacion,d.procedencia,d.proveedor,t.nombre AS tipo FROM lab_materiales m LEFT JOIN lab_material_detalle d ON d.material_id=m.id LEFT JOIN lab_tipos_material t ON t.id=d.tipo_id JOIN ot_obra_vinculos v ON v.obra_id=m.obra_id JOIN ot_ordenes o ON o.id=v.ot_id WHERE m.id=? AND o.id=? AND o.estado<>'cancelada'".($write?' FOR UPDATE':''));
             $q->execute([(int)$c['material_id'],(int)$c['ot_id']]);$mat=$q->fetch();if(!$mat)throw new InvalidArgumentException('Material y OT no corresponden a la misma obra activa');
-            $sources=[];
+            $sources=[];$reviewedSources=[];
             foreach($records as $i=>&$r){
                 $p=$r['contexto']['punto'];$r['contexto']['material']=['id'=>(int)$mat['id'],'nombre'=>$mat['nombre'],'obra_id'=>(int)$mat['obra_id'],'identificacion'=>$mat['identificacion'],'tipo'=>$mat['tipo'],'procedencia'=>$mat['procedencia'],'proveedor'=>$mat['proveedor']];
                 $dry=$r['resultados']['dcs_kg_m3']??null;$material=(int)$mat['id'];
-                if($c['referencia']==='proctor'){
+                if(in_array($c['referencia'],['proctor_revisado','relativa_revisada'],true)){
+                    $id=(int)$p['referencia_revisada_id'];$refMethod=$c['referencia']==='proctor_revisado'?'proctor':'relativa';
+                    $ref=$reviewedSources[$id]??=$this->pilotReference($id,$write);
+                    if($ref['material_id']!==$material||$ref['metodo']!==$refMethod)throw new InvalidArgumentException('Referencia revisada de otro material o método');
+                    $r['referencia_revisada']=$ref;
+                    $r['fuentes']=$ref['fuentes'];
+                    if($refMethod==='proctor'){
+                        $dmcs=$ref['valores']['dmcs_kg_m3'];$r['resultados']['dmcs_kg_m3']=$dmcs;$r['resultados']['compactacion_pct']=100*$dry/$dmcs;
+                    }else{
+                        $min=$ref['valores']['dmin_kg_m3'];$max=$ref['valores']['dmax_kg_m3'];$dr=TechnicalForm::relativeDensity($min,$max,$dry);
+                        $r['resultados']['dmin_kg_m3']=$min;$r['resultados']['dmax_kg_m3']=$max;$r['resultados']['densidad_relativa_pct']=$dr['densidad_relativa_pct'];$r['avisos']=array_merge($r['avisos'],$dr['avisos']);
+                    }
+                    $r['avisos'][]='Referencia revisada solo en piloto; aplicabilidad declarada por operador, sin autorización oficial.';
+                }elseif($c['referencia']==='proctor'){
                     $id=(int)$p['proctor_id'];$src=$sources[$id]??=$this->fieldSource($material,$id,['S09'=>[TechnicalForm::PN,'dmcs'],'S10'=>[TechnicalForm::PM,'dmcs']]);
                     if($src['valor']<=0)throw new InvalidArgumentException('DMCS inválida');
                     $r['fuentes']=['proctor'=>$src];$r['resultados']['dmcs_kg_m3']=$src['valor'];$r['resultados']['compactacion_pct']=100*$dry/$src['valor'];
@@ -263,6 +277,12 @@ final class TechnicalFormRecord {
             }elseif(in_array($action,['devuelto','aprobado_piloto'],true)){
                 if($state!=='solicitado'||$actor===$author)throw new RuntimeException('Requiere solicitud y segundo usuario diferente del autor',409);
                 if($action==='aprobado_piloto'&&(!$confirmed||($r['contenido']['requiere_repeticion']??false)===true))throw new InvalidArgumentException('Confirma revisión o resuelve repetición pendiente');
+                if($action==='aprobado_piloto'&&$kind==='resultado'&&in_array($r['registro']['ensayo_codigo'],['S14','S15'],true)){
+                    $snapshot=$r['contenido']['referencia_revisada']??null;
+                    if(!is_array($snapshot)||!isset($snapshot['id']))throw new InvalidArgumentException('Aprobación piloto de densidad requiere referencia revisada registrada al capturar');
+                    $current=$this->pilotReference((int)$snapshot['id'],true);
+                    if($current!==$snapshot)throw new RuntimeException('Referencia de terreno cambió; revisar dependencias',409);
+                }
             }else throw new InvalidArgumentException('Acción no admitida');
             $event=$this->reviewEvent($kind,$id,$action,$actor,$r['hash'],['nota'=>$note,'revision_confirmada'=>$confirmed,'alcance'=>'solo_pruebas']);
             $p->commit();return ['evento_id'=>$event,'revision'=>$action,'emision_oficial'=>false];
@@ -322,12 +342,46 @@ final class TechnicalFormRecord {
             $p->commit();return ['id'=>$id,'repetido'=>false,'emision_oficial'=>false];
         }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
     }
-    public function pilotReference(int $id):array{
-        $this->reviewReady();$p=$this->db->connection();$q=$p->prepare('SELECT * FROM lab_referencia_piloto WHERE id=?');$q->execute([$id]);$row=$q->fetch();
+    public function pilotReference(int $id,bool $lock=false):array{
+        $this->reviewReady();$p=$this->db->connection();$q=$p->prepare('SELECT * FROM lab_referencia_piloto WHERE id=?'.($lock?' FOR UPDATE':''));$q->execute([$id]);$row=$q->fetch();
         if(!$row)throw new InvalidArgumentException('Referencia piloto inexistente');
         $v=json_decode($this->db->reportCrypto()->decryptBytes($id,$row['datos'],'lab_referencia_piloto'),true,512,JSON_THROW_ON_ERROR);
-        foreach($v['fuentes'] as $f){$source=$this->reviewRecord('resultado',(int)$f['resultado_id']);if($source['registro']['estado']!=='borrador'||$source['revision']!=='aprobado_piloto'||!hash_equals($f['hash'],$source['hash']))throw new RuntimeException('Fuente no vigente',409);}
+        $method=$row['metodo'];$material=(int)$row['material_id'];
+        if(($v['alcance']??null)!=='referencia_revisada_piloto'||($v['metodo']??null)!==$method||($v['material_id']??null)!==$material||($v['emision_oficial']??null)!==false)
+            throw new RuntimeException('Referencia inconsistente',409);
+        $expected=[(int)$row['resultado_1']];if($row['resultado_2']!==null)$expected[]=(int)$row['resultado_2'];
+        if(array_column($v['fuentes'],'resultado_id')!==$expected||count($expected)!==($method==='proctor'?1:2))throw new RuntimeException('Fuentes de referencia inconsistentes',409);
+        $allowed=$method==='proctor'?[['S09'=>[TechnicalForm::PN,'dmcs'],'S10'=>[TechnicalForm::PM,'dmcs']]]:[['S11'=>[TechnicalForm::DMIN,'dmin']],['S12'=>[TechnicalForm::DMAX,'dmax']]];
+        $sources=[];foreach($expected as $i=>$rid){
+            $fresh=$this->reviewedDensity($rid,$allowed[$i],$lock);$stored=$v['fuentes'][$i];
+            // JSON may decode a whole-valued float as int. Compare numeric values explicitly.
+            if($fresh['resultado_id']!==$stored['resultado_id']||$fresh['version']!==$stored['version']||$fresh['muestra_id']!==$stored['muestra_id']||$fresh['codigo']!==$stored['codigo']||$fresh['valor_kg_m3']!==(float)$stored['valor_kg_m3']||$fresh['hash']!==$stored['hash']||$fresh['evento_revision_id']!==$stored['evento_revision_id'])throw new RuntimeException('Fuente no vigente',409);
+            $q=$p->prepare('SELECT material_id FROM lab_muestras WHERE id=?'.($lock?' FOR UPDATE':''));$q->execute([$fresh['muestra_id']]);
+            if((int)$q->fetchColumn()!==$material)throw new RuntimeException('Material de fuente cambió',409);
+            $sources[]=$fresh;
+        }
+        if($method==='proctor'){
+            if((float)($v['valores']['dmcs_kg_m3']??0)!==$sources[0]['valor_kg_m3'])throw new RuntimeException('DMCS inconsistente',409);
+        }else{
+            if($sources[0]['muestra_id']!==$sources[1]['muestra_id']||$sources[0]['valor_kg_m3']>=$sources[1]['valor_kg_m3']||
+                (float)($v['valores']['dmin_kg_m3']??0)!==$sources[0]['valor_kg_m3']||(float)($v['valores']['dmax_kg_m3']??0)!==$sources[1]['valor_kg_m3'])throw new RuntimeException('Extremos inconsistentes',409);
+        }
         return $v+['id'=>$id,'creado_por'=>(int)$row['actor_id'],'creado_el'=>$row['creado_el']];
+    }
+
+    public function fieldReferenceCandidates(int $ot,int $material,string $method):array{
+        $this->reviewReady();
+        if(!in_array($method,['proctor','relativa'],true))throw new InvalidArgumentException('Método de referencia inválido');
+        $p=$this->db->connection();$q=$p->prepare("SELECT m.id FROM lab_materiales m JOIN ot_obra_vinculos v ON v.obra_id=m.obra_id JOIN ot_ordenes o ON o.id=v.ot_id WHERE m.id=? AND o.id=? AND o.estado<>'cancelada'");
+        $q->execute([$material,$ot]);if(!$q->fetchColumn())throw new InvalidArgumentException('Material y OT no corresponden a la misma obra activa');
+        $q=$p->prepare('SELECT id FROM lab_referencia_piloto WHERE material_id=? AND metodo=? ORDER BY id DESC LIMIT 100');$q->execute([$material,$method]);$out=[];$excluded=0;
+        foreach($q->fetchAll() as $row){
+            try{$v=$this->pilotReference((int)$row['id']);}
+            catch(InvalidArgumentException $e){$excluded++;continue;}
+            catch(RuntimeException $e){if($e->getCode()!==409)throw $e;$excluded++;continue;}
+            $out[]=['id'=>$v['id'],'metodo'=>$v['metodo'],'valores'=>$v['valores'],'fuentes'=>$v['fuentes'],'creado_el'=>$v['creado_el']];
+        }
+        return ['referencias'=>$out,'excluidas'=>$excluded,'limite'=>100,'emision_oficial'=>false];
     }
 
     public function save(int $sample,string $date,string $uuid,int $actor,string $definition,array $input): array {

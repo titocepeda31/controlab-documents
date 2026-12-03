@@ -39,7 +39,7 @@
 <h2>Registro de densidades en terreno</h2><p>Controles independientes. Completa antecedentes comunes y modifica únicamente las diferencias por punto. Un material y método por lote; usar otro lote si cambian.</p>
 <div class="alert alert-warning">Piloto con datos ficticios. No emite certificados ni valida cumplimiento. Guardado exige OT existente y material de la misma obra en una copia de pruebas.</div>
 <form id="fieldForm"><label for="fieldMethod">Método</label><select id="fieldMethod" class="form-select mb-2"><option value="S14">Densidad nuclear</option><option value="S15">Cono de arena</option></select>
-<div id="fieldCommon" class="row g-2"></div>
+<div id="fieldCommon" class="row g-2"></div><div id="fieldRefPicker" hidden><button id="fieldFindRefs" type="button" class="btn btn-outline-primary mb-2">Buscar referencias revisadas del material</button><datalist id="fieldRefOptions"></datalist><div id="fieldRefSummary" class="small mb-2"></div><p class="small">Selecciona una referencia común o indica una distinta por control; justifica su aplicabilidad. No hay selección automática.</p></div>
 <label for="fieldCount">Cantidad de controles (1–60)</label><input id="fieldCount" type="number" min="1" max="60" value="1" class="form-control mb-2">
 <button id="fieldBuild" type="button" class="btn btn-outline-primary mb-3">Crear / ajustar controles</button>
 <div id="fieldRows"></div>

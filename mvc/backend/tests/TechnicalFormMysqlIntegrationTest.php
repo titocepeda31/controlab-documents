@@ -153,4 +153,24 @@ $ref=$model->createPilotReference(2,'proctor',$extreme['S10'],null,'CI');verify(
 $ref=$model->createPilotReference(2,'relativa',$extreme['S11'],$extreme['S12'],'CI');verify($model->pilotReference($ref['id'])['valores']['dmin_kg_m3']==1500,'referencia DR revisada');
 $rv=$model->reviewDetail('exploracion',$exSaved['id']);$model->reviewAction('exploracion',$exSaved['id'],1,'solicitado',$rv['hash'],'CI');$model->reviewAction('exploracion',$exSaved['id'],2,'aprobado_piloto',$rv['hash'],'CI',true);
 verify($model->reviewDetail('exploracion',$exSaved['id'])['revision']==='aprobado_piloto','revisión calicata');
+$pr=$model->createPilotReference(2,'proctor',$extreme['S10'],null,'CI');$drref=$model->createPilotReference(2,'relativa',$extreme['S11'],$extreme['S12'],'CI');
+verify(count($model->fieldReferenceCandidates(1,1,'proctor')['referencias'])===1,'candidatos por material');
+verify(count($model->fieldReferenceCandidates(1,2,'proctor')['referencias'])===0,'sin candidatos de otro material');
+[$c,$rr]=fieldInput(2);$c['referencia']='proctor_revisado';$c['referencia_revisada_id']=$pr['id'];$c['aplicabilidad']='Mismo material ficticio';
+foreach($rr as $i=>&$row){$row['punto']['codigo']='REVISADO-'.($i+1);$row['client_uuid']='70000000-0000-4000-8000-00000000000'.($i+1);}unset($row);
+$preview=$model->fieldBatch('S14',$c,$rr,1,false);
+verify(abs($preview['controles'][0]['resultados']['compactacion_pct']-90)<1e-8,'compactación revisada');
+$saveRef=$model->fieldBatch('S14',$c,$rr,1,true);
+$retry=$model->fieldBatch('S14',$c,$rr,1,true);verify($retry['controles'][0]['repetido']===true,'reintento revisado');
+$refControl=$saveRef['controles'][0]['id'];$rv=$model->reviewDetail('resultado',$refControl);
+verify($rv['contenido']['referencia_revisada']['id']===$pr['id']&&$rv['contenido']['referencia_revisada']['fuentes'][0]['resultado_id']===$extreme['S10'],'instantánea cifrada');
+$model->reviewAction('resultado',$refControl,1,'solicitado',$rv['hash'],'CI');$model->reviewAction('resultado',$refControl,2,'aprobado_piloto',$rv['hash'],'CI',true);
+$bad=$c;$bad['material_id']=2;try{$model->fieldBatch('S14',$bad,$rr,1,false);throw new LogicException('Referencia ajena');}catch(InvalidArgumentException){}
+$bad=$c;$bad['referencia_revisada_id']=$drref['id'];try{$model->fieldBatch('S14',$bad,$rr,1,false);throw new LogicException('Método incompatible');}catch(InvalidArgumentException){}
+[$c2,$rr2]=fieldInput(1,'S15');$c2['referencia']='relativa_revisada';$c2['referencia_revisada_id']=$drref['id'];$c2['aplicabilidad']='CI';$rr2[0]['punto']['codigo']='DR-REV';$rr2[0]['client_uuid']='70000000-0000-4000-8000-000000000003';
+$v=$model->fieldBatch('S15',$c2,$rr2,1,true);verify(abs($v['controles'][0]['resultados']['densidad_relativa_pct']-66.6666666667)<1e-6,'DR revisada');
+$p->prepare("UPDATE lab_resultados SET estado='anulado' WHERE id=?")->execute([$extreme['S10']]);
+verify(count($model->fieldReferenceCandidates(1,1,'proctor')['referencias'])===0,'fuente invalidada excluida');
+try{$model->fieldBatch('S14',$c,$rr,1,false);throw new LogicException('Fuente invalidada');}catch(InvalidArgumentException){}
+verify($model->reviewDetail('resultado',$refControl)['contenido']['referencia_revisada']['id']===$pr['id'],'histórico intacto');
 echo "OK MariaDB: persistencia cifrada, recarga, idempotencia, conflicto y rollback\n";
