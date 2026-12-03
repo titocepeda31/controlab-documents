@@ -105,3 +105,5 @@ $app->post('/api/ensayos-tecnicos/cbr-proctor',[$technicalForms,'cbrProctor']);
 $app->post('/api/ensayos-tecnicos/terreno',[$technicalForms,'fieldBatch']);
 
 $app->post('/api/ensayos-tecnicos/exploracion',[$technicalForms,'exploration']);
+
+$app->post('/api/ensayos-tecnicos/hidraulica',[$technicalForms,'water']);
