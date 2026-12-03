@@ -16,7 +16,7 @@ final class TechnicalFormController {
     public function catalog(Request $r,Response $s): Response {
         Security::requireRole('administrador');
         return Http::json($s,['definiciones'=>TechnicalForm::catalog(),
-            'terreno'=>TechnicalForm::fieldSchema(),'guardado_habilitado'=>($this->config['technical_forms_test_write']??false)===true]);
+            'terreno'=>TechnicalForm::fieldSchema(),'exploracion'=>TechnicalForm::explorationSchema(),'guardado_habilitado'=>($this->config['technical_forms_test_write']??false)===true]);
     }
     private function payload(array $a): array {
         if(!is_string($a['definicion_id']??null)||!is_array($a['entrada']??null))
@@ -70,6 +70,24 @@ final class TechnicalFormController {
         $write=$a['accion']==='guardar';
         if(!$enabled&&($write||($a['comunes']['referencia']??null)!=='sin_referencia'))throw new RuntimeException('Guardado y referencias de terreno solo en copia de pruebas',403);
         return Http::json($s,$model->fieldBatch($a['metodo'],$a['comunes'],$a['controles'],(int)$u['id'],$write));
+    }
+    public function exploration(Request $r,Response $s):Response {
+        $u=Security::requireRole('administrador');Security::csrf($r);$a=Http::jsonBody($r);
+        $action=$a['accion']??null;
+        if($action==='previsualizar'){
+            if(!is_array($a['entrada']??null))throw new InvalidArgumentException('Entrada inválida');
+            return Http::json($s,TechnicalForm::exploration($a['entrada']));
+        }
+        if(($this->config['technical_forms_test_write']??false)!==true)throw new RuntimeException('Solo entorno de pruebas',403);
+        $model=new \Demo\Models\TechnicalFormRecord($this->db);
+        if($action==='listar'){
+            $ot=filter_var($a['ot_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            if($ot===false)throw new InvalidArgumentException('OT inválida');
+            return Http::json($s,['exploraciones'=>$model->explorationResults($ot)]);
+        }
+        if($action!=='guardar'||!is_array($a['entrada']??null)||!is_string($a['client_uuid']??null))throw new InvalidArgumentException('Solicitud inválida');
+        $v=$model->saveExploration($a['entrada'],(int)$u['id'],$a['client_uuid']);
+        return Http::json($s,$v,$v['repetido']?200:201);
     }
     public function save(Request $r,Response $s): Response {
         $u=Security::requireRole('administrador');Security::csrf($r);

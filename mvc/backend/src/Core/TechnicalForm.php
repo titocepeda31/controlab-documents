@@ -644,6 +644,101 @@ final class TechnicalForm {
         return $out;
     }
 
+
+    public static function explorationSchema():array {
+        $t=static fn($k,$l,$req=true,$max=180)=>['key'=>$k,'label'=>$l,'type'=>'text','required'=>$req,'max_length'=>$max];
+        $n=static fn($k,$l,$u='m',$req=true,$min=0,$max=100)=>['key'=>$k,'label'=>$l,'type'=>'decimal','unit'=>$u,'required'=>$req,'min'=>$min,'max'=>$max];
+        $s=static fn($k,$l,$options)=>['key'=>$k,'label'=>$l,'type'=>'select','options'=>$options,'required'=>true];
+        return ['campos'=>[
+            $n('ot_id','ID OT de prueba','',false,1,9007199254740991),$t('codigo','Código de calicata',true,80),
+            $t('fecha','Fecha de exploración',true,10),$t('ubicacion','Ubicación física'),$t('sector','Sector / tramo'),
+            $t('progresiva','Kilometraje / progresiva',false,80),$t('plano','Identificación de plano / croquis',false),
+            $t('latitud','Latitud WGS84 (opcional)',false,24),$t('longitud','Longitud WGS84 (opcional)',false,24),
+            $t('cota','Cota y sistema de referencia (si se conoce)',false),$n('profundidad_m','Profundidad explorada','m',true,.01,100),
+            $n('largo_m','Largo','m',false,.01,100),$n('ancho_m','Ancho','m',false,.01,100),
+            $t('ejecutor','Ejecutor / descriptor'),$t('responsable','Responsable técnico declarado'),
+            $t('motivo_termino','Motivo de término de exploración'),$t('fotos','Identificadores de fotos (sin adjuntar archivos)',false,500),
+            $t('observaciones','Observaciones',false,500)
+        ],'tablas'=>[
+            ['key'=>'estratos','label'=>'Estratos observados (desde superficie hacia abajo)','min_rows'=>1,'max_rows'=>40,'campos'=>[
+                $t('codigo','Código de estrato',true,80),$n('desde_m','Desde'),$n('hasta_m','Hasta'),$t('descripcion','Descripción visual',true,500),
+                $t('color','Color observado'),$s('humedad','Condición de humedad',['seco','humedo','mojado','saturado','no_determinado']),
+                $t('consistencia','Consistencia / compacidad visual',false),$t('estructura','Estructura del suelo',false),
+                $t('clasificacion_visual','Símbolo visual-manual provisional (si se conoce)',false,80),
+                $t('inclusiones','Raíces, gravas, inclusiones u otros',false,500),$t('foto','Identificador de foto',false)
+            ]],
+            ['key'=>'muestras','label'=>'Muestras obtenidas (opcional; vincular ID existente si disponible)','min_rows'=>0,'max_rows'=>60,'campos'=>[
+                $t('codigo','Código de muestra',true,80),$t('estrato','Código de estrato',true,80),$n('desde_m','Desde'),$n('hasta_m','Hasta'),
+                $s('tipo','Tipo de muestra',['alterada','inalterada','otra']),$t('recipiente','Identificación de envase / conservación',false),
+                $n('muestra_id','ID muestra ya registrada en laboratorio','',false,1,9007199254740991),$t('observaciones','Observaciones',false,500)
+            ]],
+            ['key'=>'napa','label'=>'Observaciones de napa freática','min_rows'=>1,'max_rows'=>30,'campos'=>[
+                $t('fecha','Fecha de observación',true,10),$t('hora','Hora (HH:MM)',false,5),
+                $s('estado','Estado',['observada','no_observada_hasta_fondo','no_evaluada']),
+                $n('profundidad_m','Profundidad observada (solo si observada)','m',false),
+                $t('observaciones','Condiciones / motivo si no evaluada',false,500)
+            ]]
+        ]];
+    }
+    public static function exploration(array $input):array {
+        if(array_diff(array_keys($input),['campos','tablas'])||!is_array($input['campos']??null)||!is_array($input['tablas']??null))
+            throw new InvalidArgumentException('Estructura de exploración inválida');
+        $s=self::explorationSchema();$c=self::fields($s['campos'],$input['campos']);$tables=$input['tablas'];
+        if(array_diff(array_keys($tables),array_column($s['tablas'],'key')))throw new InvalidArgumentException('Tabla desconocida');
+        $validateDate=static function(string $d):void{
+            $p=\DateTimeImmutable::createFromFormat('!Y-m-d',$d);
+            if(!$p||$p->format('Y-m-d')!==$d)throw new InvalidArgumentException('Fecha inválida');
+        };
+        $validateDate($c['fecha']);
+        if($c['ot_id']!==null&&floor($c['ot_id'])!==$c['ot_id'])throw new InvalidArgumentException('OT debe ser un entero');
+        if(($c['latitud']===null)!==($c['longitud']===null))throw new InvalidArgumentException('Completa ambas coordenadas o ninguna');
+        foreach(['latitud'=>90,'longitud'=>180] as $k=>$bound){
+            if($c[$k]!==null){
+                $v=str_replace(',','.',$c[$k]);
+                if(!preg_match('/^-?\d+(?:\.\d+)?$/D',$v)||abs((float)$v)>$bound)throw new InvalidArgumentException('Coordenada inválida: '.$k);
+                $c[$k]=(float)$v;
+            }
+        }
+        $data=[];
+        foreach($s['tablas'] as $t){
+            $rows=$tables[$t['key']]??null;
+            if(!is_array($rows)||!array_is_list($rows)||count($rows)<$t['min_rows']||count($rows)>$t['max_rows'])throw new InvalidArgumentException('Cantidad inválida de '.$t['key']);
+            $data[$t['key']]=[];
+            foreach($rows as $row){if(!is_array($row))throw new InvalidArgumentException('Fila inválida');$data[$t['key']][]=self::fields($t['campos'],$row);}
+        }
+        $indexed=[];$bottom=0.0;$profile=[];
+        foreach($data['estratos'] as $r){
+            $key=mb_strtolower($r['codigo']);if($key===''||isset($indexed[$key]))throw new InvalidArgumentException('Código de estrato repetido o vacío');
+            if(abs($r['desde_m']-$bottom)>1e-8||$r['hasta_m']<=$r['desde_m']||$r['hasta_m']>$c['profundidad_m']+1e-8)
+                throw new InvalidArgumentException('Estratos deben cubrir la profundidad sin huecos ni solapamientos; revisar '.$r['codigo']);
+            if(trim($r['descripcion'])===''||trim($r['color'])==='')throw new InvalidArgumentException('Descripción y color requeridos');
+            $indexed[$key]=$r;$bottom=$r['hasta_m'];
+            $profile[]=$r+['espesor_m'=>$r['hasta_m']-$r['desde_m']];
+        }
+        if(abs($bottom-$c['profundidad_m'])>1e-8)throw new InvalidArgumentException('Último estrato debe terminar en profundidad explorada');
+        $codes=[];$ids=[];
+        foreach($data['muestras'] as &$m){
+            $key=mb_strtolower($m['codigo']);$layer=$indexed[mb_strtolower($m['estrato'])]??null;
+            if($key===''||isset($codes[$key])||!$layer||$m['desde_m']<$layer['desde_m']||$m['hasta_m']>$layer['hasta_m']||$m['hasta_m']<$m['desde_m'])throw new InvalidArgumentException('Muestra repetida o fuera de su estrato: '.$m['codigo']);
+            $codes[$key]=true;$m['estrato']=$layer['codigo'];
+            if($m['muestra_id']!==null){$id=$m['muestra_id'];if(floor($id)!==$id||isset($ids[(string)$id]))throw new InvalidArgumentException('ID muestra inválido o duplicado');$ids[(string)$id]=true;}
+        }unset($m);
+        foreach($data['napa'] as $r){
+            $validateDate($r['fecha']);if($r['fecha']<$c['fecha'])throw new InvalidArgumentException('Observación de napa anterior a exploración');
+            if($r['hora']!==null&&!preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/D',$r['hora']))throw new InvalidArgumentException('Hora de napa inválida');
+            if($r['estado']==='observada'&&($r['profundidad_m']===null||$r['profundidad_m']>$c['profundidad_m']))throw new InvalidArgumentException('Profundidad de napa fuera de calicata');
+            if($r['estado']!=='observada'&&$r['profundidad_m']!==null)throw new InvalidArgumentException('No asignar profundidad a napa no observada/no evaluada');
+            if($r['estado']==='no_evaluada'&&trim((string)$r['observaciones'])==='')throw new InvalidArgumentException('Indica motivo por el que no se evaluó la napa');
+        }
+        foreach(['codigo','ubicacion','sector','ejecutor','responsable','motivo_termino'] as $key)if(trim($c[$key])==='')throw new InvalidArgumentException('Completa '.$key);
+        return ['version_payload'=>2,'definicion_id'=>'S16-calicata-piloto-v1','version_esquema'=>1,'version_algoritmo'=>1,'norma'=>null,
+            'referencia_consultada'=>'NCh1508:2014, secciones 6.2, 6.3, 6.4 y anexo A; registro de campo, no informe geotécnico completo',
+            'alcance'=>'piloto_no_validado','mediciones'=>['campos'=>$c,'tablas'=>$data],'perfil'=>$profile,
+            'avisos'=>['Clasificación visual declarada, no equivale a clasificación de laboratorio. No determina recomendaciones de fundación.',
+                'Las fotografías se identifican por referencia; archivos y plano digital pendientes.',
+                'No observar napa hasta el fondo no demuestra ausencia de agua a mayor profundidad o en otra fecha.']];
+    }
+
     private static function fields(array $definition,array $values): array {
         $known=array_column($definition,'key');
         if(array_diff(array_keys($values),$known)) throw new InvalidArgumentException('Campos desconocidos');

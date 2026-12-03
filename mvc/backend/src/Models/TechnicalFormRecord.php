@@ -138,6 +138,52 @@ final class TechnicalFormRecord {
         return $out;
     }
 
+
+    public function saveExploration(array $input,int $actor,string $uuid):array {
+        if(!preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/D',$uuid))throw new InvalidArgumentException('Identificador inválido');
+        $v=TechnicalForm::exploration($input);$c=$v['mediciones']['campos'];$ot=$c['ot_id'];
+        if($ot===null)throw new InvalidArgumentException('Guardar exploración requiere OT existente');
+        $pdo=$this->db->connection();
+        $count=(int)$pdo->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('lab_exploraciones','lab_exploracion_muestras','lab_muestras','lab_materiales','ot_ordenes','ot_obra_vinculos','obras') AND ENGINE='InnoDB'")->fetchColumn();
+        if($count!==7)throw new RuntimeException('Esquema de exploración no preparado; aplicar migración CL-010 en pruebas',409);
+        $json=json_encode($v,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);$hash=hash('sha256',$json);
+        $pdo->beginTransaction();
+        try{
+            $q=$pdo->prepare("SELECT v.obra_id FROM ot_ordenes o JOIN ot_obra_vinculos v ON v.ot_id=o.id WHERE o.id=? AND o.estado<>'cancelada' FOR UPDATE");
+            $q->execute([(int)$ot]);$obra=$q->fetchColumn();if(!$obra)throw new InvalidArgumentException('OT sin obra activa');
+            $q=$pdo->prepare('SELECT id,request_hash FROM lab_exploraciones WHERE actor_id=? AND client_uuid=? FOR UPDATE');$q->execute([$actor,$uuid]);$sent=$q->fetch();
+            if($sent){
+                if(!hash_equals($sent['request_hash'],$hash))throw new RuntimeException('Identificador utilizado con datos distintos',409);
+                $pdo->commit();return ['id'=>(int)$sent['id'],'repetido'=>true];
+            }
+            $q=$pdo->prepare('SELECT id FROM lab_exploraciones WHERE ot_id=? AND codigo=? FOR UPDATE');$q->execute([(int)$ot,$c['codigo']]);
+            if($q->fetchColumn())throw new RuntimeException('Código de calicata ya registrado en OT',409);
+            $q=$pdo->prepare('INSERT INTO lab_exploraciones(ot_id,obra_id,codigo,fecha,actor_id,client_uuid,request_hash) VALUES(?,?,?,?,?,?,?)');
+            $q->execute([(int)$ot,(int)$obra,$c['codigo'],$c['fecha'],$actor,$uuid,$hash]);$id=(int)$pdo->lastInsertId();
+            $sources=[];
+            foreach($v['mediciones']['tablas']['muestras'] as $m){
+                if($m['muestra_id']===null)continue;
+                $q=$pdo->prepare('SELECT m.id,m.codigo,m.fecha,m.material_id,l.nombre FROM lab_muestras m JOIN lab_materiales l ON l.id=m.material_id WHERE m.id=? AND l.obra_id=? FOR UPDATE');
+                $q->execute([(int)$m['muestra_id'],(int)$obra]);$sample=$q->fetch();
+                if(!$sample||$sample['codigo']!==$m['codigo'])throw new InvalidArgumentException('Muestra de otra obra, inexistente o código no coincide: '.$m['codigo']);
+                $q=$pdo->prepare('SELECT exploracion_id FROM lab_exploracion_muestras WHERE muestra_id=? FOR UPDATE');$q->execute([(int)$sample['id']]);
+                if($q->fetchColumn())throw new RuntimeException('Muestra ya vinculada a otra exploración',409);
+                $q=$pdo->prepare('INSERT INTO lab_exploracion_muestras(exploracion_id,muestra_id,estrato_codigo) VALUES(?,?,?)');$q->execute([$id,(int)$sample['id'],$m['estrato']]);
+                $sources[]=['muestra_id'=>(int)$sample['id'],'codigo'=>$sample['codigo'],'estrato'=>$m['estrato'],'material_id'=>(int)$sample['material_id'],'material'=>$sample['nombre']];
+            }
+            $v['obra_id']=(int)$obra;$v['muestras_vinculadas']=$sources;
+            $enc=$this->db->reportCrypto()->encryptBytes($id,json_encode($v,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE),'lab_exploracion');
+            $q=$pdo->prepare('UPDATE lab_exploraciones SET datos=? WHERE id=?');$q->execute([$enc,$id]);
+            $pdo->commit();return ['id'=>$id,'repetido'=>false];
+        }catch(\Throwable $e){if($pdo->inTransaction())$pdo->rollBack();throw $e;}
+    }
+    public function explorationResults(int $ot):array {
+        $q=$this->db->connection()->prepare("SELECT id,version,datos FROM lab_exploraciones WHERE ot_id=? AND estado='borrador' ORDER BY id DESC LIMIT 100");
+        $q->execute([$ot]);$out=[];
+        foreach($q->fetchAll() as $r){$v=json_decode($this->db->reportCrypto()->decryptBytes((int)$r['id'],$r['datos'],'lab_exploracion'),true,512,JSON_THROW_ON_ERROR);$out[]=$v+['id'=>(int)$r['id'],'version'=>(int)$r['version']];}
+        return $out;
+    }
+
     public function save(int $sample,string $date,string $uuid,int $actor,string $definition,array $input): array {
         $payload=TechnicalForm::calculate($definition,$input);
         if($definition===TechnicalForm::CBR){
