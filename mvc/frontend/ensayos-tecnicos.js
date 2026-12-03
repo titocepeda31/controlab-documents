@@ -195,8 +195,57 @@ $('drRun').onclick=async()=>{if(!drSample||drSample!==$('drSample').value)return
  $('drOutput').append(el('p','small text-secondary',Object.entries(v.fuentes).map(([k,r])=>k+' #'+r.resultado_id+' v'+r.version).join(', ')));
  }catch(e){$('drOutput').textContent=e.message;}
 };
+
+let fieldSchema=null,fieldEnabled=false,fieldUuids=[],fieldBusy=false,fieldFrozen=false,fieldSaved=false;
+function fstatus(s){$('fieldStatus').textContent=s;}
+function fmake(specs,root){for(const spec of specs){const col=el('div','col-6 col-md-4');col.append(field(spec));root.append(col);}}
+function fieldBuild(){
+ if(fieldFrozen||fieldBusy)return;
+ const n=Number($('fieldCount').value);if(!Number.isInteger(n)||n<1||n>60){fstatus('Cantidad entre 1 y 60');return;}
+ const root=$('fieldRows');
+ if(n<root.children.length&&!confirm('Se quitarán los últimos controles y sus datos. ¿Continuar?')){$('fieldCount').value=root.children.length;return;}
+ while(root.children.length>n)root.lastElementChild.remove();
+ while(root.children.length<n){
+  const i=root.children.length;
+  const section=el('details','border rounded p-3 mb-2');section.open=i===0;section.append(el('summary','fw-bold','Control '+(i+1)));
+  const point=el('div','row g-2 mt-2');point.dataset.group='punto';fmake(fieldSchema.punto,point);
+  const m=el('div','row g-2 mt-2');m.dataset.group='mediciones';fmake(fieldSchema[$('fieldMethod').value],m);section.append(point,m);root.append(section);
+ }$('fieldOutput').replaceChildren();
+}
+function fieldInit(schema,enabled){
+ fieldSchema=schema;fieldEnabled=enabled;fmake(schema.comunes,$('fieldCommon'));
+ const date=$('fieldCommon').querySelector('[data-field="fecha"]');date.type='date';date.value=$('date').value;
+ $('fieldCommon').querySelector('[data-field="referencia"]').value='sin_referencia';
+ $('fieldSave').hidden=!enabled;$('fieldList').hidden=!enabled;$('fieldWorkspace').hidden=false;fieldBuild();
+}
+function fieldInput(){
+ return {metodo:$('fieldMethod').value,comunes:read($('fieldCommon')),controles:[...$('fieldRows').children].map((r,i)=>({punto:read(r.querySelector('[data-group="punto"]')),mediciones:read(r.querySelector('[data-group="mediciones"]')),client_uuid:fieldUuids[i]}))};
+}
+function fieldShow(v){
+ const output=$('fieldOutput');output.replaceChildren(el('h3','',v.guardado?'Controles guardados':'Resultados preliminares / recuperados'));
+ const wrap=el('div','table-responsive');const table=el('table','table table-sm');const head=el('thead');const h=el('tr');for(const x of ['Control','Ubicación','Estructura','Capa','H (%)','D. húmeda (kg/m³)','D. seca (kg/m³)','Compactación (%)','DR (%)','Registro'])h.append(el('th','',x));head.append(h);table.append(head);const b=el('tbody');
+ for(const r of v.controles){const p=r.contexto.punto,d=r.resultados,tr=el('tr');for(const x of [p.codigo,p.ubicacion,p.estructura,p.capa,d.humedad_pct,d.dch_kg_m3,d.dcs_kg_m3,d.compactacion_pct,d.densidad_relativa_pct,r.id])tr.append(el('td','',x==null?'—':typeof x==='number'?x.toLocaleString('es-CL',{maximumFractionDigits:3}):String(x)));b.append(tr);
+ for(const msg of r.avisos||[])output.append(el('p','small text-secondary',p.codigo+': '+msg));}table.append(b);wrap.append(table);output.prepend(wrap);
+}
+function fieldLock(on){fieldBusy=on;for(const e of $('fieldForm').querySelectorAll('input,select,button'))if(e.id!=='fieldNew')e.disabled=on||fieldFrozen&&e.id!=='fieldSave';$('fieldNew').disabled=on;$('fieldSave').disabled=on||fieldSaved;}
+async function fieldRun(write){
+ if(fieldBusy||fieldSaved||(!write&&fieldFrozen))return;
+ if(!fieldFrozen&&!$('fieldForm').reportValidity())return;
+ if(write&&!confirm('Guardar todos los controles como borradores ficticios de prueba. ¿Continuar?'))return;
+ if(write){if(!fieldUuids.length)fieldUuids=[...$('fieldRows').children].map(()=>crypto.randomUUID());fieldFrozen=true;}
+ fieldLock(true);try{const v=await api('/ensayos-tecnicos/terreno',{...fieldInput(),accion:write?'guardar':'calcular'});fieldShow(v);if(write)fieldSaved=true;fstatus(write?'Lote guardado.':'Cálculo preliminar completado.');}catch(e){fstatus(e.message+(write?' — reintenta los mismos datos o inicia un lote nuevo tras verificar la OT.':''));}finally{fieldLock(false);}
+}
+$('fieldBuild').onclick=fieldBuild;
+let lastFieldMethod='S14';
+$('fieldMethod').onchange=()=>{if(fieldFrozen||fieldBusy)return;if(!confirm('Cambiar método reinicia las mediciones individuales. ¿Continuar?')){$('fieldMethod').value=lastFieldMethod;return;}lastFieldMethod=$('fieldMethod').value;$('fieldRows').replaceChildren();fieldBuild();};
+$('fieldForm').onsubmit=e=>{e.preventDefault();fieldRun(false);};
+$('fieldSave').onclick=()=>fieldRun(true);
+$('fieldNew').onclick=()=>{if(fieldBusy)return;if(!confirm('Reiniciar lote. Si hubo un intento de guardado, verifica la OT antes de duplicar registros. ¿Continuar?'))return;fieldFrozen=false;fieldSaved=false;fieldUuids=[];$('fieldRows').replaceChildren();fieldLock(false);fieldBuild();fstatus('Nuevo lote; antecedentes comunes conservados.');};
+$('fieldList').onclick=async()=>{if(fieldBusy)return;const ot=$('fieldCommon').querySelector('[data-field="ot_id"]').value;fieldLock(true);try{fieldShow(await api('/ensayos-tecnicos/terreno',{accion:'listar',ot_id:ot}));fstatus('Controles de la OT recuperados.');}catch(e){fstatus(e.message);}finally{fieldLock(false);}};
+$('fieldForm').addEventListener('input',()=>{if(!fieldFrozen)$('fieldOutput').replaceChildren();});
+
 (async()=>{try{const s=await api('/session',{});if(!s.autenticado||s.rol!=='administrador')throw Error('Acceso de administrador de pruebas requerido');csrf=s.csrf;
  const v=await api('/ensayos-tecnicos/definiciones');defs=v.definiciones;for(const d of defs){const o=el('option','',d.nombre);o.value=d.id;$('definition').append(o);}
- $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();
+ $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);
  }catch(e){notice(e.message+' — ingresa desde el sistema existente.');}})();
 })();

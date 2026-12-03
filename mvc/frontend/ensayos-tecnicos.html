@@ -35,4 +35,17 @@
 <label for="drField">Densidad seca de terreno (kg/m³)</label><input id="drField" class="form-control mb-2" inputmode="decimal">
 <label for="drOrigin">Origen / identificación de medición</label><input id="drOrigin" class="form-control mb-2" maxlength="500">
 <button id="drRun" type="button" class="btn btn-primary" disabled>Calcular densidad relativa</button><div id="drOutput" class="mt-3" role="status"></div></section>
+<section id="fieldWorkspace" class="card mt-4 p-3" hidden>
+<h2>Registro de densidades en terreno</h2><p>Controles independientes. Completa antecedentes comunes y modifica únicamente las diferencias por punto. Un material y método por lote; usar otro lote si cambian.</p>
+<div class="alert alert-warning">Piloto con datos ficticios. No emite certificados ni valida cumplimiento. Guardado exige OT existente y material de la misma obra en una copia de pruebas.</div>
+<form id="fieldForm"><label for="fieldMethod">Método</label><select id="fieldMethod" class="form-select mb-2"><option value="S14">Densidad nuclear</option><option value="S15">Cono de arena</option></select>
+<div id="fieldCommon" class="row g-2"></div>
+<label for="fieldCount">Cantidad de controles (1–60)</label><input id="fieldCount" type="number" min="1" max="60" value="1" class="form-control mb-2">
+<button id="fieldBuild" type="button" class="btn btn-outline-primary mb-3">Crear / ajustar controles</button>
+<div id="fieldRows"></div>
+<button id="fieldPreview" type="submit" class="btn btn-primary">Calcular lote</button>
+<button id="fieldSave" type="button" class="btn btn-outline-primary" hidden>Guardar lote</button>
+<button id="fieldNew" type="button" class="btn btn-link">Nuevo lote</button>
+<button id="fieldList" type="button" class="btn btn-link" hidden>Recuperar controles de OT</button>
+</form><div id="fieldStatus" role="status" class="mt-2"></div><div id="fieldOutput" class="mt-3"></div></section>
 </main><script src="./ensayos-tecnicos.js" defer></script></body></html>
