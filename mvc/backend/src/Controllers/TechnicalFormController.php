@@ -20,7 +20,7 @@ final class TechnicalFormController {
     }
     public function catalog(Request $r,Response $s): Response {
         $u=$this->technicalAccess();
-        return Http::json($s,['definiciones'=>TechnicalForm::catalog(),'usuario_id'=>(int)$u['id'],'rol'=>$u['rol'],'codigos_competencia'=>\Demo\Models\TechnicalFormRecord::competenceCodes(),
+        return Http::json($s,['definiciones'=>TechnicalForm::catalog(),'usuario_id'=>(int)$u['id'],'rol'=>$u['rol'],'codigos_competencia'=>\Demo\Models\TechnicalFormRecord::competenceCodes(),'tipos_informe'=>\Demo\Models\TechnicalFormRecord::reportCatalog(),
             'referencia_externa'=>TechnicalForm::externalReferenceSchema(),'terreno'=>TechnicalForm::fieldSchema(),'exploracion'=>TechnicalForm::explorationSchema(),'hidraulica'=>TechnicalForm::waterSchema(),'guardado_habilitado'=>($this->config['technical_forms_test_write']??false)===true]);
     }
     private function payload(array $a): array {
@@ -163,16 +163,23 @@ final class TechnicalFormController {
             if(!is_array($a['resultados']??null))throw new InvalidArgumentException('Selecciona resultados');
             return Http::json($s,$m->densityReport($ot,$a['resultados']));
         }
-        if(in_array($action,['informe_laboratorio_candidatos','informe_compuesto_previo'],true)){
+        if(in_array($action,['informe_laboratorio_candidatos','informe_compuesto_previo','informe_extra_candidatos'],true)){
             $ot=filter_var($a['ot_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
             if($ot===false)throw new InvalidArgumentException('OT inválida');
+            if($action==='informe_extra_candidatos'){
+                $after=filter_var($a['despues']??0,FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);
+                if($after===false||!is_string($a['clase']??null))throw new InvalidArgumentException('Clase o cursor inválido');
+                return Http::json($s,$m->extraReportCandidates($ot,$a['clase'],$after));
+            }
             if($action==='informe_laboratorio_candidatos'){
                 $after=filter_var($a['despues']??0,FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);
                 if($after===false)throw new InvalidArgumentException('Cursor inválido');
                 return Http::json($s,$m->labReportCandidates($ot,$after));
             }
             if(!is_array($a['laboratorio']??null)||!is_array($a['terreno']??null)||!is_string($a['justificacion']??''))throw new InvalidArgumentException('Selección inválida');
-            return Http::json($s,$m->composedReport($ot,$a['laboratorio'],$a['terreno'],$a['justificacion']??''));
+            $extra=$a['complementarios']??[];$explorations=$a['exploraciones']??[];$type=$a['tipo_informe']??'libre';
+            if(!is_array($extra)||!is_array($explorations)||!is_string($type))throw new InvalidArgumentException('Selección de tipo o registros inválida');
+            return Http::json($s,$m->composedReport($ot,$a['laboratorio'],$a['terreno'],$a['justificacion']??'',$extra,$explorations,$type));
         }
         if($action==='crear_externa'){
             if(!is_array($a['entrada']??null))throw new InvalidArgumentException('Datos externos requeridos');

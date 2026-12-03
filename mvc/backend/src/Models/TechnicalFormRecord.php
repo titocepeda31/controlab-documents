@@ -709,29 +709,30 @@ final class TechnicalFormRecord {
     }
 
 
-    private const REPORT_LAB=['S01'=>TechnicalForm::GRAN,'S09'=>TechnicalForm::PN,'S10'=>TechnicalForm::PM,'S11'=>TechnicalForm::DMIN,'S12'=>TechnicalForm::DMAX,'S13'=>TechnicalForm::CBR];
+    private const REPORT_LAB=['S02'=>TechnicalForm::ID,'S03'=>TechnicalForm::LL,'S04'=>TechnicalForm::LP,'S01'=>TechnicalForm::GRAN,'S09'=>TechnicalForm::PN,'S10'=>TechnicalForm::PM,'S11'=>TechnicalForm::DMIN,'S12'=>TechnicalForm::DMAX,'S13'=>TechnicalForm::CBR];
     private function reportLab(int $id,int $ot,array $header,bool $lock):array{
         $p=$this->db->connection();
         $q=$p->prepare("SELECT r.id,e.id AS ejecucion_id,e.ensayo_codigo,e.fecha,m.id AS muestra_id,m.codigo AS muestra,m.fecha AS fecha_muestra,a.id AS material_id,a.nombre AS material,a.obra_id,d.identificacion,d.procedencia,d.proveedor,t.nombre AS tipo,x.ot_id AS ot_origen FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id JOIN lab_muestras m ON m.id=e.muestra_id JOIN lab_materiales a ON a.id=m.material_id LEFT JOIN lab_material_detalle d ON d.material_id=a.id LEFT JOIN lab_tipos_material t ON t.id=d.tipo_id LEFT JOIN lab_ejecucion_ot x ON x.ejecucion_id=e.id WHERE r.id=? AND a.obra_id=?".($lock?' FOR UPDATE':''));
         $q->execute([$id,$header['obra_id']]);$row=$q->fetch();
         if(!$row||!isset(self::REPORT_LAB[$row['ensayo_codigo']]))throw new InvalidArgumentException('Ensayo de laboratorio no soportado o de otra obra');
         $r=$this->reviewRecord('resultado',$id,$lock);$v=$r['contenido'];
-        if($r['registro']['estado']!=='borrador'||$r['revision']!=='aprobado_piloto'||($v['requiere_repeticion']??true)!==false||($v['definicion_id']??null)!==self::REPORT_LAB[$row['ensayo_codigo']])
+        if($r['registro']['estado']!=='borrador'||$r['revision']!=='aprobado_piloto'||($v['requiere_repeticion']??($row['ensayo_codigo']!=='S02'))!==false||($v['definicion_id']??null)!==self::REPORT_LAB[$row['ensayo_codigo']])
             throw new RuntimeException('Ensayo #'.$id.' no tiene revisión vigente o requiere repetición',409);
         $q=$p->prepare('SELECT MAX(version) FROM lab_resultados WHERE ejecucion_id=?');$q->execute([(int)$row['ejecucion_id']]);
         if((int)$q->fetchColumn()!==(int)$r['registro']['version'])throw new RuntimeException('Ensayo tiene versión posterior',409);
         $dep=$this->dependencyStatus($r,$lock);
         if($dep['estado']!=='vigente')throw new RuntimeException('Ensayo #'.$id.': '.$dep['motivo'],409);
-        $code=$row['ensayo_codigo'];$res=$v['resultados'];$keys=match($code){'S01'=>['pasa_5','pasa_008'],'S09','S10'=>['dmcs','ho'],'S11'=>['dmin'],'S12'=>['dmax'],'S13'=>['cbr_objetivo','densidad_objetivo_kg_m3']};
+        $code=$row['ensayo_codigo'];$res=$v['resultados'];$keys=match($code){'S02'=>array_keys($res),'S03','S04'=>[], 'S01'=>['pasa_5','pasa_008'],'S09','S10'=>['dmcs','ho'],'S11'=>['dmin'],'S12'=>['dmax'],'S13'=>['cbr_objetivo','densidad_objetivo_kg_m3']};
         foreach($keys as $key)if(!is_numeric($res[$key]??null)||!is_finite((float)$res[$key]))throw new RuntimeException('Resultado incompleto: '.$key,409);
-        $series=match($code){'S01'=>$v['curva']??[],'S09','S10'=>$v['compactacion']??[],'S11','S12'=>$v['lecturas_densidad']??[],'S13'=>$v['probetas_cbr']??[]};
-        if(!$series)throw new RuntimeException('Serie técnica no disponible',409);
+        $series=match($code){'S02'=>$v['mediciones']['tablas']['lecturas'],'S03','S04'=>$v['determinaciones']??[], 'S01'=>$v['curva']??[],'S09','S10'=>$v['compactacion']??[],'S11','S12'=>$v['lecturas_densidad']??[],'S13'=>$v['probetas_cbr']??[]};
+        if(!$series&&!in_array($code,['S03','S04'],true))throw new RuntimeException('Serie técnica no disponible',409);
+        if(in_array($code,['S03','S04'],true)){$res['estado_limite']=$v['estado_limite']??'no_informado';if($code==='S04'){$res['estado_ip']=$v['estado_ip']??'pendiente';}}
         $review=$r['historial'][0];
         return ['resultado_id'=>$id,'version'=>(int)$r['registro']['version'],'hash'=>$r['hash'],'metodo'=>$code,'fecha'=>$row['fecha'],'muestra_id'=>(int)$row['muestra_id'],'muestra'=>$row['muestra'],'fecha_muestra'=>$row['fecha_muestra'],'material'=>array_intersect_key($row,array_flip(['material_id','material','identificacion','procedencia','proveedor','tipo'])),'ot_origen'=>$row['ot_origen']===null?null:(int)$row['ot_origen'],'es_antecedente'=>$row['ot_origen']===null||(int)$row['ot_origen']!==$ot,'resultados'=>$res,'serie'=>$series,'fuentes'=>$v['fuentes']??[],'referencia_consultada'=>$v['referencia_consultada']??null,'revision'=>['evento_id'=>(int)$review['id'],'actor_id'=>(int)$review['actor_id'],'fecha'=>$review['creado_el']],'avisos'=>$v['avisos']??[]];
     }
     public function labReportCandidates(int $ot,int $after=0):array{
         $this->reviewReady();$header=$this->reportOrder($ot);$p=$this->db->connection();
-        $q=$p->prepare("SELECT r.id,r.version,r.datos,e.ensayo_codigo,m.codigo FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id JOIN lab_muestras m ON m.id=e.muestra_id JOIN lab_materiales a ON a.id=m.material_id WHERE a.obra_id=? AND r.id>? AND r.estado='borrador' AND e.ensayo_codigo IN ('S01','S09','S10','S11','S12','S13') ORDER BY r.id LIMIT 101");
+        $q=$p->prepare("SELECT r.id,r.version,r.datos,e.ensayo_codigo,m.codigo FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id JOIN lab_muestras m ON m.id=e.muestra_id JOIN lab_materiales a ON a.id=m.material_id WHERE a.obra_id=? AND r.id>? AND r.estado='borrador' AND e.ensayo_codigo IN ('S01','S02','S03','S04','S09','S10','S11','S12','S13') ORDER BY r.id LIMIT 101");
         $q->execute([$header['obra_id'],$after]);$rows=$q->fetchAll();$more=count($rows)>100;$rows=array_slice($rows,0,100);$out=[];$cursor=$after;
         foreach($rows as $row){
             $cursor=(int)$row['id'];if(!is_string($row['datos'])||!\Demo\Core\ReportCrypto::isEncrypted($row['datos']))continue;
@@ -748,27 +749,130 @@ final class TechnicalFormRecord {
         $total=count($pages);foreach($pages as $i=>&$page){$page['pagina']=$i+1;$page['total_paginas']=$total;$page['encabezado']=$header;$page['fin_informe']=$i===$total-1;}unset($page);
         return ['plantilla'=>'informe-compuesto-preliminar-v1','leyenda'=>'BORRADOR DE PRUEBA — NO VÁLIDO','emision_oficial'=>false,'cantidad'=>$count,'generado_utc'=>gmdate('Y-m-d H:i:s'),'paginas'=>$pages];
     }
-    public function composedReport(int $ot,array $lab,array $field,string $note=''):array{
+
+    public static function reportCatalog():array{
+        // Transcripción del selector fotografiado 259772.jpg; mapeo a códigos internos provisional.
+        return [
+            'I01'=>['nombre'=>'Máxima y mínima','formato_original'=>'F-7,8-S3','requeridos'=>['S11','S12']],
+            'I02'=>['nombre'=>'Granulometría y CBR','formato_original'=>'F-7,8-S1+S2','requeridos'=>['S01','S13']],
+            'I03'=>['nombre'=>'Granulometría','formato_original'=>'F-7,8-S1','requeridos'=>['S01']],
+            'I04'=>['nombre'=>'CBR','formato_original'=>'F-7,8-S2','requeridos'=>['S13']],
+            'I05'=>['nombre'=>'Granulometría y densidad','formato_original'=>'F-7,8-S1+F-E-S1','requeridos'=>['S01','S14']],
+            'I06'=>['nombre'=>'Granulometría y máxima y mínima','formato_original'=>'F-7,8-S1+S3','requeridos'=>['S01','S11','S12']],
+            'I07'=>['nombre'=>'Granulometría, CBR, máxima y mínima','formato_original'=>'F-7,8-S1+S2+S3','requeridos'=>['S01','S13','S11','S12']],
+            'I08'=>['nombre'=>'Granulometría, CBR y densidad','formato_original'=>'F-7,8-S1+S2+F-E-S1','requeridos'=>['S01','S13','S14']],
+            'I09'=>['nombre'=>'Granulometría, CBR, densidad y estratigrafía','formato_original'=>'F-7,8-S1+S2+F-E-S1+S7','requeridos'=>['S01','S13','S14','S16']],
+            'I10'=>['nombre'=>'Densidad cono','formato_original'=>'F-7,8-S4','requeridos'=>['S15']],
+            'I11'=>['nombre'=>'Densidad nuclear','formato_original'=>'F-E-S1','requeridos'=>['S14']],
+            'I12'=>['nombre'=>'Estratigrafía','formato_original'=>'F-E-S7 ENA','requeridos'=>['S16']],
+            'I13'=>['nombre'=>'Absorción','formato_original'=>'F-E-S2 ENA','requeridos'=>['S35']],
+            'I14'=>['nombre'=>'Infiltración','formato_original'=>'F-E-S3 ENA','requeridos'=>['S17']],
+            'I15'=>['nombre'=>'Penetrómetro','formato_original'=>'F-E-S4 ENA','requeridos'=>['S36']],
+            'I16'=>['nombre'=>'Espesor de carpetas','formato_original'=>'F-E-S5 ENA','requeridos'=>['S37']],
+            'I17'=>['nombre'=>'Napa freática','formato_original'=>'F-E-S6 ENA','requeridos'=>['S16']],
+            'I18'=>['nombre'=>'Condición de filtro','formato_original'=>'F-E-S8 ENA','requeridos'=>['S38']],
+            'I19'=>['nombre'=>'Control cono dinámico','formato_original'=>'ENA','requeridos'=>['S18']],
+        ];
+    }
+    private const REPORT_EXTRA=['S17','S18','S35','S36','S37','S38'];
+    private function reportExtra(int $id,int $ot,array $header,bool $lock):array{
+        $p=$this->db->connection();
+        $q=$p->prepare("SELECT r.id,e.id AS ejecucion_id,e.ensayo_codigo,e.fecha,pc.id AS punto_id,pc.codigo,pc.material_id,m.obra_id FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id JOIN lab_puntos_control pc ON pc.id=e.punto_id JOIN lab_materiales m ON m.id=pc.material_id WHERE r.id=? AND pc.ot_id=?".($lock?' FOR UPDATE':''));
+        $q->execute([$id,$ot]);$row=$q->fetch();
+        if(!$row||(int)$row['obra_id']!==$header['obra_id']||!in_array($row['ensayo_codigo'],self::REPORT_EXTRA,true))throw new InvalidArgumentException('Control complementario no corresponde a OT/obra');
+        $r=$this->reviewRecord('resultado',$id,$lock);$v=$r['contenido'];$code=$row['ensayo_codigo'];$suffix=in_array($code,['S17','S35'],true)?'-hidraulica-piloto-v1':'-complementario-piloto-v1';
+        $q=$p->prepare('SELECT MAX(version) FROM lab_resultados WHERE ejecucion_id=?');$q->execute([(int)$row['ejecucion_id']]);
+        if($r['registro']['estado']!=='borrador'||$r['revision']!=='aprobado_piloto'||(int)$q->fetchColumn()!==(int)$r['registro']['version']||($v['requiere_repeticion']??false)===true||($v['definicion_id']??null)!==$code.$suffix)throw new RuntimeException('Control complementario sin revisión vigente',409);
+        $ctx=$v['contexto'];if((int)$ctx['comunes']['ot_id']!==$ot||(int)$ctx['material']['id']!==(int)$row['material_id']||(int)$ctx['material']['obra_id']!==$header['obra_id']||$ctx['punto']['codigo']!==$row['codigo']||$ctx['comunes']['fecha']!==$row['fecha'])throw new RuntimeException('Contexto de control inconsistente',409);
+        $review=$r['historial'][0];
+        return ['id'=>$id,'version'=>(int)$r['registro']['version'],'hash'=>$r['hash'],'metodo'=>$code,'codigo'=>$row['codigo'],'fecha'=>$row['fecha'],'material'=>$ctx['material'],'campos'=>$v['mediciones']['campos'],'tablas'=>$v['mediciones']['tablas'],'serie'=>$v['serie']??[],'resultados'=>$v['resultados'],'avisos'=>$v['avisos']??[],'referencia_consultada'=>$v['referencia_consultada']??null,'revision'=>['evento_id'=>(int)$review['id'],'actor_id'=>(int)$review['actor_id'],'fecha'=>$review['creado_el']]];
+    }
+    private function reportExploration(int $id,int $ot,array $header,bool $lock):array{
+        $p=$this->db->connection();
+        $q=$p->prepare('SELECT id,ot_id,obra_id,codigo,fecha,version,estado FROM lab_exploraciones WHERE id=? AND ot_id=?'.($lock?' FOR UPDATE':''));
+        $q->execute([$id,$ot]);$row=$q->fetch();
+        if(!$row||(int)$row['obra_id']!==$header['obra_id'])throw new InvalidArgumentException('Exploración ajena a OT/obra');
+        $r=$this->reviewRecord('exploracion',$id,$lock);$v=$r['contenido'];$c=$v['mediciones']['campos'];
+        if($row['estado']!=='borrador'||$r['revision']!=='aprobado_piloto'||($v['definicion_id']??null)!=='S16-calicata-piloto-v1'||(int)$c['ot_id']!==$ot||$c['codigo']!==$row['codigo']||$c['fecha']!==$row['fecha'])throw new RuntimeException('Exploración sin revisión vigente o contexto inconsistente',409);
+        $review=$r['historial'][0];
+        return ['id'=>$id,'version'=>(int)$row['version'],'hash'=>$r['hash'],'metodo'=>'S16','codigo'=>$row['codigo'],'fecha'=>$row['fecha'],'material'=>[],'campos'=>$c,'tablas'=>$v['mediciones']['tablas'],'serie'=>[],'resultados'=>[],'avisos'=>$v['avisos']??[],'referencia_consultada'=>$v['referencia_consultada']??null,'revision'=>['evento_id'=>(int)$review['id'],'actor_id'=>(int)$review['actor_id'],'fecha'=>$review['creado_el']]];
+    }
+    public function extraReportCandidates(int $ot,string $kind,int $after=0):array{
+        $this->reviewReady();$header=$this->reportOrder($ot);$p=$this->db->connection();
+        if($kind==='exploracion')$sql="SELECT id,version,datos,codigo,'S16' AS ensayo_codigo FROM lab_exploraciones WHERE ot_id=? AND id>? AND estado='borrador' ORDER BY id LIMIT 101";
+        elseif($kind==='resultado')$sql="SELECT r.id,r.version,r.datos,e.ensayo_codigo,pc.codigo FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id JOIN lab_puntos_control pc ON pc.id=e.punto_id WHERE pc.ot_id=? AND r.id>? AND r.estado='borrador' AND e.ensayo_codigo IN ('S17','S18','S35','S36','S37','S38') ORDER BY r.id LIMIT 101";
+        else throw new InvalidArgumentException('Clase de registro inválida');
+        $q=$p->prepare($sql);$q->execute([$ot,$after]);$rows=$q->fetchAll();$more=count($rows)>100;$rows=array_slice($rows,0,100);$cursor=$after;$out=[];
+        foreach($rows as $row){$cursor=(int)$row['id'];
+            if(!is_string($row['datos'])||!\Demo\Core\ReportCrypto::isEncrypted($row['datos']))continue;
+            $v=json_decode($this->db->reportCrypto()->decryptBytes($cursor,$row['datos'],$kind==='exploracion'?'lab_exploracion':'lab_resultado'),true,512,JSON_THROW_ON_ERROR);
+            if(($v['alcance']??null)!=='piloto_no_validado')continue;
+            $item=['id'=>$cursor,'version'=>(int)$row['version'],'codigo'=>$row['codigo'],'metodo'=>$row['ensayo_codigo']];
+            try{$r=$kind==='exploracion'?$this->reportExploration($cursor,$ot,$header,false):$this->reportExtra($cursor,$ot,$header,false);$out[]=$item+['elegible'=>true,'fecha'=>$r['fecha']];}
+            catch(InvalidArgumentException $e){$out[]=$item+['elegible'=>false,'motivo'=>$e->getMessage()];}
+            catch(RuntimeException $e){if($e->getCode()!==409)throw $e;$out[]=$item+['elegible'=>false,'motivo'=>$e->getMessage()];}
+        }
+        return ['encabezado'=>$header,'registros'=>$out,'siguiente'=>$more?$cursor:null,'emision_oficial'=>false];
+    }
+    private static function reportExtraPages(array $r,string $type):array{
+        $isExp=$r['metodo']==='S16';$schema=$isExp?TechnicalForm::explorationSchema():TechnicalForm::waterSchema()[$r['metodo']];
+        $tables=$r['tablas'];if($isExp&&$type==='I17')$tables=array_intersect_key($tables,['napa'=>true]);
+        $labels=[];foreach($schema['campos'] as $f)$labels[$f['key']]=$f['label'].(!empty($f['unit'])?' ('.$f['unit'].')':'');
+        $tablesDef=[];foreach($schema['tablas'] as $t)$tablesDef[$t['key']]=$t;
+        if(!$isExp&&$r['serie'])$tables['serie_derivada']=$r['serie'];
+        unset($r['tablas'],$r['serie']);$r['etiquetas']=$labels;$pages=[];
+        foreach($tables as $key=>$rows){
+            if(!$rows)continue;
+            $d=$tablesDef[$key]??null;$cols=[];if($d){foreach($d['campos'] as $f)$cols[$f['key']]=$f['label'].(!empty($f['unit'])?' ('.$f['unit'].')':'');}
+            else foreach(array_keys($rows[0]) as $k)$cols[$k]=str_replace('_',' ',$k);
+            // Paginación lógica conservadora; columnas largas se muestran como fichas por lectura.
+            $size=$isExp?3:6;foreach(array_chunk($rows,$size) as $chunk)$pages[]=['seccion'=>'complementario','metodo'=>$r['metodo'],'registro'=>$r,'tabla'=>['nombre'=>$d['label']??'Serie derivada','columnas'=>$cols,'filas'=>$chunk]];
+        }
+        if(!$pages)$pages[]=['seccion'=>'complementario','metodo'=>$r['metodo'],'registro'=>$r,'tabla'=>null];
+        return $pages;
+    }
+    private static function validateReportType(string $type,array $lab,array $field,array $extra,array $ex):?array{
+        if($type==='libre')return null;
+        $def=self::reportCatalog()[$type]??null;if(!$def)throw new InvalidArgumentException('Tipo de informe desconocido');
+        $required=$def['requeridos'];$allowed=$required;
+        if(in_array('S01',$required,true))$allowed=array_merge($allowed,['S02','S03','S04']);
+        $codes=array_merge(array_column($lab,'metodo'),array_column($field,'metodo'),array_column($extra,'metodo'),array_column($ex,'metodo'));
+        if(array_diff($required,$codes)||array_diff($codes,$allowed))throw new InvalidArgumentException('Faltan secciones requeridas o existen ensayos incompatibles con el tipo seleccionado');
+        if(in_array('S11',$required,true)){
+            $pairs=[];foreach($lab as $r)if(in_array($r['metodo'],['S11','S12'],true)){
+                $sample=$r['muestra_id'];if(isset($pairs[$sample][$r['metodo']]))throw new InvalidArgumentException('Un extremo de cada tipo por muestra');
+                $pairs[$sample][$r['metodo']]=$r['resultados'][$r['metodo']==='S11'?'dmin':'dmax'];
+            }
+            foreach($pairs as $pair)if(!isset($pair['S11'],$pair['S12'])||$pair['S11']>=$pair['S12'])throw new InvalidArgumentException('Máxima y mínima requieren pareja coherente de la misma muestra');
+        }
+        return $def+['id'=>$type,'mapeo'=>'provisional_no_validado'];
+    }
+
+    public function composedReport(int $ot,array $lab,array $field,string $note='',array $extra=[],array $explorations=[],string $type='libre'):array{
         $this->reviewReady();$this->revocationReady();
         if(!array_is_list($lab)||!array_is_list($field)||count($lab)>20||count($field)>60)throw new InvalidArgumentException('Máximo 20 ensayos de laboratorio y 60 controles');
-        if(!$lab&&!$field)throw new InvalidArgumentException('Selecciona resultados');
+        if(!array_is_list($extra)||!array_is_list($explorations)||count($extra)>20||count($explorations)>10)throw new InvalidArgumentException('Máximo 20 controles complementarios y 10 exploraciones');
+        if(!$lab&&!$field&&!$extra&&!$explorations)throw new InvalidArgumentException('Selecciona resultados');
         $note=trim($note);if(mb_strlen($note)>1000)throw new InvalidArgumentException('Justificación demasiado extensa');
         $seen=[];$normalize=static function(array $list)use(&$seen):array{$out=[];foreach($list as $v){$id=filter_var($v,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);if($id===false||isset($seen[$id]))throw new InvalidArgumentException('ID inválido o repetido');$seen[$id]=true;$out[]=$id;}return $out;};
-        $lab=$normalize($lab);$field=$normalize($field);$p=$this->db->connection();$p->beginTransaction();
+        $lab=$normalize($lab);$field=$normalize($field);$extra=$normalize($extra);$seen=[];$explorations=$normalize($explorations);$p=$this->db->connection();$p->beginTransaction();
         try{
-            $header=$this->reportOrder($ot,true);$pages=[];$groups=[];$points=[];
+            $header=$this->reportOrder($ot,true);$pages=[];$groups=[];$points=[];$labRecords=[];$fieldRecords=[];$extraRecords=[];$exRecords=[];
             foreach($lab as $id){$r=$this->reportLab($id,$ot,$header,true);
                 if($r['es_antecedente']&&$note==='')throw new InvalidArgumentException('Justifica los antecedentes de otra OT o sin vínculo a OT');
                 $r['justificacion_antecedente']=$r['es_antecedente']?$note:null;
                 // Una página lógica por versión de ensayo; no fusiona muestras ni infiere un estudio común.
-                $pages[]=['seccion'=>'laboratorio','metodo'=>$r['metodo'],'ensayo'=>$r];
+                $labRecords[]=$r;$pages[]=['seccion'=>'laboratorio','metodo'=>$r['metodo'],'ensayo'=>$r];
             }
             foreach($field as $id){$r=$this->reportDensity($id,$ot,$header,true);
                 if(isset($points[$r['punto_id']]))throw new InvalidArgumentException('Punto repetido');
-                $points[$r['punto_id']]=true;$key=$r['metodo'].':'.$r['referencia']['metodo'];$groups[$key][]=$r;
+                $points[$r['punto_id']]=true;$fieldRecords[]=$r;$key=$r['metodo'].':'.$r['referencia']['metodo'];$groups[$key][]=$r;
             }
             foreach($groups as $rows)foreach(array_chunk($rows,6) as $chunk)$pages[]=['seccion'=>'densidades','metodo'=>$chunk[0]['metodo'],'tipo_referencia'=>$chunk[0]['referencia']['metodo'],'controles'=>$chunk];
-            $report=self::reportPages($pages,$header,count($lab)+count($field));$p->commit();return $report;
+            foreach($extra as $id){$r=$this->reportExtra($id,$ot,$header,true);$extraRecords[]=$r;array_push($pages,...self::reportExtraPages($r,$type));}
+            foreach($explorations as $id){$r=$this->reportExploration($id,$ot,$header,true);$exRecords[]=$r;array_push($pages,...self::reportExtraPages($r,$type));}
+            $catalog=self::validateReportType($type,$labRecords,$fieldRecords,$extraRecords,$exRecords);
+            $report=self::reportPages($pages,$header,count($lab)+count($field)+count($extra)+count($explorations));$report['tipo_informe']=$catalog;$p->commit();return $report;
         }catch(\Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
     }
 

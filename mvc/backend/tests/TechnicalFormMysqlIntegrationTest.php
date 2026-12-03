@@ -247,6 +247,23 @@ verify($combined['cantidad']===18&&count($combined['paginas'])===7,'composición
 verify($combined['paginas'][0]['seccion']==='laboratorio'&&$combined['paginas'][1]['metodo']==='S13'&&count($combined['paginas'][4]['controles'])===6&&$combined['paginas'][6]['fin_informe']===true,'secciones y numeración global');
 verify($combined['paginas'][0]['ensayo']['es_antecedente']===true&&$combined['paginas'][0]['ensayo']['ot_origen']===null,'sin atribución falsa a OT');
 verify(count(array_filter($model->labReportCandidates(1)['ensayos'],fn($x)=>$x['elegible']))>=4,'candidatos laboratorio');
+verify(count($model::reportCatalog())===19,'catálogo de 19 tipos');
+$typed=$model->composedReport(1,[$g['id'],$cbrId],$ids,'CI',[],[$exSaved['id']],'I09');
+verify($typed['tipo_informe']['id']==='I09'&&$typed['paginas'][count($typed['paginas'])-1]['fin_informe']===true,'combinación estratigrafía');
+try{$model->composedReport(1,[$g['id']],[],'CI',[],[],'I02');throw new LogicException('Tipo incompleto');}catch(InvalidArgumentException){}
+try{$model->composedReport(1,[$extreme['S11']],[],'CI',[],[],'I01');throw new LogicException('Extremos incompletos');}catch(InvalidArgumentException){}
+verify($model->composedReport(1,[$extreme['S11'],$extreme['S12']],[],'CI',[],[],'I01')['cantidad']===2,'par extremos');
+$napaReport=$model->composedReport(1,[],[],'',[],[$exSaved['id']],'I17');
+foreach($napaReport['paginas'] as $page)verify($page['tabla']['nombre']==='Observaciones de napa freática','solo tabla napa');
+$extraMap=['S35'=>'I13','S17'=>'I14','S36'=>'I15','S37'=>'I16','S38'=>'I18','S18'=>'I19'];
+foreach($extraMap as $scope=>$type){
+ $model->changeCompetence(1,2,$scope,'otorgada',$expiry,'CI');
+ $q=$p->prepare('SELECT r.id FROM lab_resultados r JOIN lab_ejecuciones e ON e.id=r.ejecucion_id WHERE e.ensayo_codigo=?');$q->execute([$scope]);$extraId=(int)$q->fetchColumn();$rv=$model->reviewDetail('resultado',$extraId);
+ $model->reviewAction('resultado',$extraId,1,'solicitado',$rv['hash'],'CI');$model->reviewAction('resultado',$extraId,2,'aprobado_piloto',$rv['hash'],'CI',true);
+ $doc=$model->composedReport(1,[],[],'',[$extraId],[],$type);verify($doc['cantidad']===1&&$doc['paginas'][0]['metodo']===$scope,'formato complementario '.$type);
+}
+verify(count(array_filter($model->extraReportCandidates(1,'resultado')['registros'],fn($v)=>$v['elegible']))===6,'candidatos extra');
+verify(count(array_filter($model->extraReportCandidates(1,'exploracion')['registros'],fn($v)=>$v['elegible']))===1,'candidato exploración');
 $model->revokePilotReference('externo',$nr['id'],2,'CI revoca informe');
 try{$model->composedReport(1,$labIds,$ids,'CI');throw new LogicException('Combinado inválido');}catch(RuntimeException $e){verify($e->getCode()===409,'bloqueo combinado');}
 try{$model->densityReport(1,$ids);throw new LogicException('Informe con fuente revocada');}catch(RuntimeException $e){verify($e->getCode()===409,'referencia revocada bloquea regeneración');}
