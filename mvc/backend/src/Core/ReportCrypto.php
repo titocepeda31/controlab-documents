@@ -54,7 +54,7 @@ final class ReportCrypto {
     }
 
     public function encryptBytes(int $reportId, string $bytes, string $purpose): string {
-        if ($reportId < 1 || !in_array($purpose,['datos','firma','firma_laboratorista','lab_resultado','lab_referencia','lab_estudio','lab_exploracion','lab_revision_piloto','lab_referencia_piloto','lab_referencia_externa_piloto','lab_revision_externa_piloto','lab_competencia_piloto'],true)) {
+        if ($reportId < 1 || !in_array($purpose,['datos','firma','firma_laboratorista','lab_resultado','lab_referencia','lab_estudio','lab_exploracion','lab_revision_piloto','lab_referencia_piloto','lab_referencia_externa_piloto','lab_revision_externa_piloto','lab_competencia_piloto','lab_revocacion_piloto'],true)) {
             throw new RuntimeException('Contexto de cifrado inválido');
         }
         $nonce = random_bytes(12);
@@ -70,7 +70,7 @@ final class ReportCrypto {
     }
 
     public function decryptBytes(int $reportId, string $stored, string $purpose, bool $allowLegacy=false): string {
-        if ($reportId < 1 || !in_array($purpose,['datos','firma','firma_laboratorista','lab_resultado','lab_referencia','lab_estudio','lab_exploracion','lab_revision_piloto','lab_referencia_piloto','lab_referencia_externa_piloto','lab_revision_externa_piloto','lab_competencia_piloto'],true)) {
+        if ($reportId < 1 || !in_array($purpose,['datos','firma','firma_laboratorista','lab_resultado','lab_referencia','lab_estudio','lab_exploracion','lab_revision_piloto','lab_referencia_piloto','lab_referencia_externa_piloto','lab_revision_externa_piloto','lab_competencia_piloto','lab_revocacion_piloto'],true)) {
             throw new RuntimeException('Contexto de descifrado inválido');
         }
         if (!self::isEncrypted($stored)) {
