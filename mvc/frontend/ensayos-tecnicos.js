@@ -374,17 +374,18 @@ $('waterList').onclick=async()=>{if(waterBusy)return;waterLock(true);try{const v
 
 let reviewRecord=null,reviewBusy=false;
 const reviewStatus=t=>$('reviewStatus').textContent=t;
-const reviewReset=()=>{reviewRecord=null;$('reviewDetail').replaceChildren();$('reviewCorrection').hidden=true;for(const id of ['reviewSubmit','reviewReturn','reviewApprove'])$(id).disabled=true;};
+const reviewReset=()=>{reviewRecord=null;$('reviewDetail').replaceChildren();$('reviewCorrection').hidden=true;$('fieldRefCorrection').hidden=true;for(const id of ['reviewSubmit','reviewReturn','reviewApprove','reviewReopen'])$(id).disabled=true;};
 function reviewLock(on){reviewBusy=on;for(const id of ['reviewLoad','reviewRefCreate','reviewRefLoad','reviewCorrect'])$(id).disabled=on;reviewButtons();}
-function reviewButtons(){const state=reviewRecord?.revision,eligible=reviewRecord?.registro.estado==='borrador',own=Number(reviewRecord?.registro.autor)===technicalUserId,code=reviewRecord?.tipo==='exploracion'?'S16':reviewRecord?.registro.ensayo_codigo;$('reviewSubmit').disabled=reviewBusy||!eligible||state!=='borrador'||!own;$('reviewReturn').disabled=reviewBusy||!eligible||state!=='solicitado'||own||!myCompetence.has(code);$('reviewApprove').disabled=$('reviewReturn').disabled;}
+function reviewButtons(){const state=reviewRecord?.revision,eligible=reviewRecord?.registro.estado==='borrador',own=Number(reviewRecord?.registro.autor)===technicalUserId,code=reviewRecord?.tipo==='exploracion'?'S16':reviewRecord?.registro.ensayo_codigo;$('reviewSubmit').disabled=reviewBusy||!eligible||state!=='borrador'||!own;$('reviewReturn').disabled=reviewBusy||!eligible||state!=='solicitado'||own||!myCompetence.has(code);$('reviewApprove').disabled=$('reviewReturn').disabled||reviewRecord?.dependencias?.estado!=='vigente';$('reviewReopen').disabled=reviewBusy||!eligible||state!=='aprobado_piloto'||own||!myCompetence.has(code);}
 function reviewFill(root,values){for(const e of root.querySelectorAll('[data-field]')){const v=values[e.dataset.field];if(v!==null&&v!==undefined)e.value=String(v);}}
 function reviewShow(v){
  reviewRecord=v;const root=$('reviewDetail');root.replaceChildren(el('h3','',v.tipo+' #'+v.registro.id+' · versión '+v.registro.version+' · '+v.revision));
  const detail=el('details','mb-2');detail.append(el('summary','','Mediciones y resultados originales'));const pre=el('pre','small');pre.textContent=JSON.stringify(v.contenido,null,2);detail.append(pre);root.append(detail);
  for(const e of v.historial)root.append(el('p','small',e.creado_el+' · usuario '+e.actor_id+' · '+e.accion+' — '+e.detalle.nota));
- $('reviewCorrection').hidden=true;
+ root.append(el('p','small','Dependencias: '+v.dependencias.estado+' — '+v.dependencias.motivo));
+ $('reviewCorrection').hidden=true;$('fieldRefCorrection').hidden=!(Number(v.registro.autor)===technicalUserId&&v.revision==='devuelto'&&v.registro.estado==='borrador'&&['S14','S15'].includes(v.registro.ensayo_codigo));
  const d=defs.find(d=>d.id===v.contenido.definicion_id);
- if(Number(v.registro.autor)===technicalUserId&&v.tipo==='resultado'&&v.revision==='devuelto'&&v.registro.estado==='borrador'&&d&&['S01','S02','S03','S04'].includes(d.ensayo_codigo)){
+ if(Number(v.registro.autor)===technicalUserId&&v.tipo==='resultado'&&v.revision==='devuelto'&&v.registro.estado==='borrador'&&d&&['S01','S02','S03','S04','S09','S10','S11','S12'].includes(d.ensayo_codigo)){
   $('reviewFields').replaceChildren();$('reviewTables').replaceChildren();for(const fieldDef of d.campos)$('reviewFields').append(field(fieldDef));reviewFill($('reviewFields'),v.contenido.mediciones.campos);
   for(const t of d.tablas){const original=v.contenido.mediciones.tablas[t.key];const section=table({...t,min_rows:original.length,max_rows:original.length},()=>{});$('reviewTables').append(section);[...section.querySelectorAll('[data-row]')].forEach((row,i)=>reviewFill(row,original[i]));}
   $('reviewCorrection').hidden=false;
@@ -400,7 +401,7 @@ async function reviewRun(action){
  reviewLock(true);try{const r=await api('/ensayos-tecnicos/revision',body);if(action==='corregir')$('reviewId').value=r.id;$('reviewNote').value='';$('reviewConfirm').checked=false;await reviewLoad();}catch(e){reviewStatus(e.message);}finally{reviewLock(false);}
 }
 $('reviewLoad').onclick=reviewLoad;$('reviewKind').onchange=reviewReset;$('reviewId').oninput=reviewReset;
-$('reviewSubmit').onclick=()=>reviewRun('solicitado');$('reviewReturn').onclick=()=>reviewRun('devuelto');$('reviewApprove').onclick=()=>reviewRun('aprobado_piloto');$('reviewCorrect').onclick=()=>reviewRun('corregir');
+$('reviewSubmit').onclick=()=>reviewRun('solicitado');$('reviewReturn').onclick=()=>reviewRun('devuelto');$('reviewApprove').onclick=()=>reviewRun('aprobado_piloto');$('reviewReopen').onclick=()=>reviewRun('reabrir');$('reviewCorrect').onclick=()=>reviewRun('corregir');
 $('reviewRefCreate').onclick=async()=>{if(reviewBusy)return;reviewLock(true);try{const method=$('reviewRefMethod').value;const r=await api('/ensayos-tecnicos/revision',{accion:'crear_referencia',metodo:method,resultado_1:$('reviewRefFirst').value,resultado_2:method==='relativa'?$('reviewRefSecond').value:null,nota:$('reviewNote').value});$('reviewRefId').value=r.id;reviewStatus('Referencia piloto '+r.id+' registrada.');}catch(e){reviewStatus(e.message);}finally{reviewLock(false);}};
 $('reviewRefLoad').onclick=async()=>{if(reviewBusy)return;reviewLock(true);try{const r=await api('/ensayos-tecnicos/revision',{accion:'ver_referencia',id:$('reviewRefId').value});$('reviewRefOutput').replaceChildren(el('pre','small',JSON.stringify(r,null,2)));reviewStatus('Referencia recuperada.');}catch(e){reviewStatus(e.message);}finally{reviewLock(false);}};
 
@@ -467,8 +468,36 @@ $('competenceGrant').onclick=()=>competenceAction('competencia_cambiar','otorgad
 $('competenceRevoke').onclick=()=>competenceAction('competencia_cambiar','revocada');
 $('competenceHistory').onclick=()=>competenceAction('competencia_historial');
 
+
+$('correctRefSave').onclick=async()=>{
+ if(reviewBusy||!reviewRecord)return;const v=reviewRecord;
+ if(!confirm('Conservar original y crear nueva versión de referencia. ¿Continuar?'))return;
+ reviewLock(true);try{const r=await api('/ensayos-tecnicos/revision',{accion:'corregir_referencia',id:v.registro.id,hash:v.hash,nota:$('reviewNote').value,modo:$('correctRefMode').value,referencia_id:$('correctRefId').value,aplicabilidad:$('correctRefApplicability').value});$('reviewId').value=String(r.id);await reviewLoad();}catch(e){reviewStatus(e.message);}finally{reviewLock(false);}
+};
+let depCursor=null,depBusy=false,depKey=null;
+function depStatus(t){$('depStatus').textContent=t;}
+async function depSearch(next=false){
+ if(depBusy)return;const origin=$('depOrigin').value,id=$('depId').value,key=origin+':'+id;
+ if(next&&(depCursor===null||depKey!==key))return;
+ depBusy=true;$('depNext').disabled=true;
+ try{
+ const r=await api('/ensayos-tecnicos/revision',{accion:'dependencias',origen:origin,id,despues:next?depCursor:0});
+ if(key!==$('depOrigin').value+':'+$('depId').value)return;
+ const root=$('depOutput');if(!next)root.replaceChildren();depKey=key;depCursor=r.siguiente;
+ for(const v of r.resultados)root.append(el('p','small','#'+v.id+' v'+v.version+' · '+v.ensayo+' · '+(v.punto||'muestra')+' · '+v.revision+' · '+v.dependencias.estado+' — '+v.dependencias.motivo));
+ depStatus('Candidatos examinados en esta página: '+r.examinados+'; coincidencias '+r.resultados.length+'; omitidos no piloto '+r.omitidos_no_piloto+'. '+(depCursor===null?'Fin de búsqueda.':'Hay más candidatos.'));
+ }catch(e){depStatus(e.message);}finally{depBusy=false;$('depNext').disabled=depCursor===null;}
+}
+$('depSearch').onclick=()=>depSearch();$('depNext').onclick=()=>depSearch(true);
+for(const key of ['depOrigin','depId'])$(key).oninput=()=>{depCursor=null;depKey=null;$('depNext').disabled=true;$('depOutput').replaceChildren();};
+$('depRevoke').onclick=async()=>{
+ if(depBusy)return;const origin=$('depOrigin').value,id=$('depId').value,note=$('depNote').value.trim();if(origin==='resultado'||!note){depStatus('Selecciona referencia propia/externa y motivo.');return;}
+ if(!confirm('Revocar definitivamente en piloto. Se bloqueará reutilización; los registros históricos no se borran. ¿Continuar?'))return;
+ depBusy=true;try{await api('/ensayos-tecnicos/revision',{accion:'revocar_referencia',origen:origin,id,nota:note});depStatus('Referencia revocada. Consulta dependientes.');depBusy=false;await depSearch();}catch(e){depStatus(e.message);}finally{depBusy=false;}
+};
+
 (async()=>{try{const s=await api('/session',{});if(!s.autenticado||!['administrador','laboratorista','digitador'].includes(s.rol))throw Error('Acceso técnico de pruebas requerido');csrf=s.csrf;
  const v=await api('/ensayos-tecnicos/definiciones');technicalUserId=Number(v.usuario_id);technicalRole=v.rol;defs=v.definiciones;for(const d of defs){const o=el('option','',d.nombre);o.value=d.id;$('definition').append(o);}
- $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);expInit(v.exploracion,v.guardado_habilitado);waterInit(v.hidraulica,v.guardado_habilitado);$('reviewWorkspace').hidden=!v.guardado_habilitado;if(v.guardado_habilitado){externalInit(v.referencia_externa);competenceInit(v.codigos_competencia);}
+ $('relativeDensity').hidden=!v.guardado_habilitado;$('classification').hidden=!v.guardado_habilitado;$('saveSection').hidden=!v.guardado_habilitado;$('workspace').hidden=false;const d=new Date();$('date').value=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');render();fieldInit(v.terreno,v.guardado_habilitado);expInit(v.exploracion,v.guardado_habilitado);waterInit(v.hidraulica,v.guardado_habilitado);$('reviewWorkspace').hidden=!v.guardado_habilitado;if(v.guardado_habilitado){externalInit(v.referencia_externa);competenceInit(v.codigos_competencia);$('dependencyWorkspace').hidden=false;}
  }catch(e){notice(e.message+' — ingresa desde el sistema existente.');}})();
 })();

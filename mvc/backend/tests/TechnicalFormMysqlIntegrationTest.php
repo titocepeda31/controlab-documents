@@ -135,6 +135,8 @@ foreach(['S18','S36','S37','S38'] as $i=>$code){
 }
 verify(count($model->waterResults(1))===6&&count($model->fieldResults(1))===16,'recuperación complementarios separada');
 $p->exec(file_get_contents(__DIR__.'/../../database/crear_revision_tecnica_piloto.sql'));
+$p->exec(file_get_contents(__DIR__.'/../../database/crear_referencias_externas_piloto.sql'));
+$p->exec(file_get_contents(__DIR__.'/../../database/crear_revocaciones_referencia_piloto.sql'));
 $p->exec("CREATE TABLE usuarios(id INT UNSIGNED PRIMARY KEY,activo TINYINT NOT NULL) ENGINE=InnoDB");
 $p->exec(file_get_contents(__DIR__.'/../../database/crear_perfiles_usuarios.sql'));
 $p->exec("INSERT INTO usuarios VALUES(1,1),(2,1),(3,1),(4,1)");
@@ -203,6 +205,19 @@ $rid=$x['controles'][0]['id'];$rv=$model->reviewDetail('resultado',$rid);verify(
 $model->reviewAction('resultado',$rid,1,'solicitado',$rv['hash'],'CI');$model->reviewAction('resultado',$rid,2,'aprobado_piloto',$rv['hash'],'CI',true);
 $ext['informe']='CI-EXT-RECH';$reject=$model->createExternalReference(1,$ext);$rd=$model->externalReferenceDetail($reject['id']);$model->reviewExternalReference($reject['id'],2,$rd['hash'],'rechazada','No corresponde',false);
 $cx['referencia_revisada_id']=$reject['id'];try{$model->fieldBatch('S14',$cx,$rx,1,false);throw new LogicException('Referencia rechazada');}catch(InvalidArgumentException){}
+$affected=$model->affectedResults('resultado',$extreme['S10']);
+verify(count($affected['resultados'])>=2,'dependencias Proctor histórico detectadas');
+$model->revokePilotReference('externo',$eid,2,'CI referencia incorrecta');
+verify(count($model->fieldReferenceCandidates(1,1,'proctor','externo')['referencias'])===0,'externa revocada excluida');
+$rv=$model->reviewDetail('resultado',$rid);verify($rv['dependencias']['estado']==='afectado','control aprobado afectado');
+verify(count($model->affectedResults('externo',$eid)['resultados'])===1,'dependiente externo localizado');
+$model->reviewAction('resultado',$rid,2,'reabrir',$rv['hash'],'CI revisión de antecedente');
+$extNew=externalInput();$extNew['version_documento']='2';$extNew['dmcs']='2,0';$nr=$model->createExternalReference(1,$extNew);$d=$model->externalReferenceDetail($nr['id']);$model->reviewExternalReference($nr['id'],2,$d['hash'],'revisada','CI',true);
+$fixed=$model->correctFieldReference($rid,1,$rv['hash'],'CI corrige referencia','proctor_externo',$nr['id'],'CI mismo material');
+$fixedDetail=$model->reviewDetail('resultado',$fixed['id']);$prev=$model->reviewDetail('resultado',$rid);
+verify($fixedDetail['registro']['version']==2&&$prev['registro']['estado']==='reemplazado'&&abs($fixedDetail['contenido']['resultados']['compactacion_pct']-90)<1e-8,'recalcular nueva versión');
+verify(abs($prev['contenido']['resultados']['compactacion_pct']-100*1800/2100)<1e-8,'valor histórico intacto');
+$model->reviewAction('resultado',$fixed['id'],1,'solicitado',$fixedDetail['hash'],'CI');$model->reviewAction('resultado',$fixed['id'],2,'aprobado_piloto',$fixedDetail['hash'],'CI',true);
 $model->changeCompetence(1,2,'S02','revocada',null,'CI revoca');
 try{$model->requireCompetence(2,'S02');throw new LogicException('Revocación ignorada');}catch(RuntimeException $e){verify($e->getCode()===403,'revocación inmediata');}
 verify(count($model->competenceHistory(2,'S02')['historial'])===2,'historial competencia');

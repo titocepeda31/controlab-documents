@@ -136,6 +136,22 @@ final class TechnicalFormController {
             if(!is_string($a['decision']??null)||!is_string($a['nota']??null)||(isset($a['vigente_hasta'])&&!is_string($a['vigente_hasta'])))throw new InvalidArgumentException('Decisión y evidencia requeridas');
             return Http::json($s,$m->changeCompetence($actor,$target,$a['codigo'],$a['decision'],$a['vigente_hasta']??null,$a['nota']),201);
         }
+        if(in_array($action,['dependencias','revocar_referencia','corregir_referencia'],true)){
+            if($id===false)throw new InvalidArgumentException('ID inválido');
+            if($action==='dependencias'){
+                $after=filter_var($a['despues']??0,FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);
+                if($after===false||!is_string($a['origen']??null))throw new InvalidArgumentException('Origen/cursor inválido');
+                return Http::json($s,$m->affectedResults($a['origen'],$id,$after));
+            }
+            if(!is_string($a['nota']??null))throw new InvalidArgumentException('Motivo requerido');
+            if($action==='revocar_referencia'){
+                if(!is_string($a['origen']??null))throw new InvalidArgumentException('Origen inválido');
+                return Http::json($s,$m->revokePilotReference($a['origen'],$id,$actor,$a['nota']),201);
+            }
+            $ref=filter_var($a['referencia_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
+            if($ref===false||!is_string($a['hash']??null)||!is_string($a['modo']??null)||!is_string($a['aplicabilidad']??null))throw new InvalidArgumentException('Nueva referencia y justificación requeridas');
+            return Http::json($s,$m->correctFieldReference($id,$actor,$a['hash'],$a['nota'],$a['modo'],$ref,$a['aplicabilidad']),201);
+        }
         if($action==='crear_externa'){
             if(!is_array($a['entrada']??null))throw new InvalidArgumentException('Datos externos requeridos');
             return Http::json($s,$m->createExternalReference($actor,$a['entrada']),201);
